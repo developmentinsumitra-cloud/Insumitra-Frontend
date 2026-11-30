@@ -31,11 +31,11 @@ interface Props {
   familyMemberOptions: { value: string; label: string; sublabel?: string }[];
 }
 
-const createAllocation = (amount: number, yearNo?: number): PhcFamilyAllocation => ({
+const createAllocation = (amount = 0, yearNo?: number): PhcFamilyAllocation => ({
   id: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
   ...(yearNo ? { yearNo } : {}),
   personName: '',
-  amount,
+  amount: 0,
   utilizedAmount: 0,
   bookingDate: '',
   appointmentDate: '',
@@ -66,8 +66,14 @@ const removeAllocation = (allocations: PhcFamilyAllocation[], id: string): PhcFa
     .filter(allocation => allocation.id !== id)
     .map(allocation => ({ ...allocation, children: removeAllocation(allocation.children, id) }));
 
-export const sumPhcFamilyAllocations = (allocations: PhcFamilyAllocation[]) =>
-  allocations.reduce((sum, allocation) => sum + Math.max(0, Number(allocation.amount) || 0), 0);
+export const sumPhcFamilyAllocations = (allocations: PhcFamilyAllocation[]): number =>
+  allocations.reduce((sum, allocation) => {
+    const childSum = Array.isArray(allocation.children) ? sumPhcFamilyAllocations(allocation.children) : 0;
+    const directAmt = allocation.utilizedAmount !== undefined
+      ? (Number(allocation.utilizedAmount) || 0)
+      : (Number(allocation.amount) || 0);
+    return sum + directAmt + childSum;
+  }, 0);
 
 interface AddButtonProps {
   allocations: PhcFamilyAllocation[];
@@ -87,7 +93,7 @@ export function PhcFamilyAllocationButton({ allocations, onChange, availableAmou
         <button
           type="button"
           disabled={remainingAmount <= 0}
-          onClick={() => onChange([...allocations, createAllocation(remainingAmount, yearNo)])}
+          onClick={() => onChange([...allocations, createAllocation(0, yearNo)])}
           className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-2 text-[11px] font-bold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
         >
           <Plus size={14} />
@@ -111,7 +117,7 @@ export default function PhcFamilyAllocations({
     depth = 0,
   ): ReactNode => items.map(allocation => {
     const childAmount = sumPhcFamilyAllocations(allocation.children);
-    const siblingAllocations = sumPhcFamilyAllocations(items) - allocation.amount;
+    const siblingAllocations = sumPhcFamilyAllocations(items.filter(it => it.id !== allocation.id));
     const maxUtilized = Math.max(0, parentBalance - siblingAllocations - childAmount);
     const personOptions = allocation.personName && !familyMemberOptions.some(option => option.value === allocation.personName)
       ? [...familyMemberOptions, { value: allocation.personName, label: allocation.personName }]

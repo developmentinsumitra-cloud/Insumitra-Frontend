@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import Modal from '@comps/common/Modal';
 import { DatePicker } from '@comps/common/DatePicker';
 import { CountryPhoneInput } from '@comps/common/CountryPhoneInput';
@@ -9,7 +9,7 @@ import {
   Briefcase, HeartPulse, Building2, Shield, Calendar, Sparkles
 } from 'lucide-react';
 import INDIA_STATE_DISTRICTS from '@/constants/india-state-districts.json';
-import { getActiveDropdownOptions, getModuleCustomDropdowns } from '@/utils/masterDropdowns';
+import { useMasterDropdowns } from '@/hooks/useMasterDropdowns';
 
 const DEFAULT_EDUCATION_OPTIONS = [
   'Metric',
@@ -41,9 +41,6 @@ const DEFAULT_OCCUPATION_TYPE_OPTIONS = [
   'Homemaker',
   'Other',
 ];
-
-const EDUCATION_OPTIONS = getActiveDropdownOptions('Contact', 'Education', DEFAULT_EDUCATION_OPTIONS).map(o => o.value);
-const OCCUPATION_TYPE_OPTIONS = getActiveDropdownOptions('Contact', 'Occupation', DEFAULT_OCCUPATION_TYPE_OPTIONS).map(o => o.value);
 
 const INDIAN_STATES_AND_UTS = INDIA_STATE_DISTRICTS
   .map(({ state }) => state)
@@ -426,12 +423,59 @@ export default function FamilyMemberModal({
   employeesList,
   onSave,
 }: FamilyMemberModalProps) {
+  const { dropdownMenus, getOptions: getDropdownOptions } = useMasterDropdowns();
+  const EDUCATION_OPTIONS = useMemo(
+    () => getDropdownOptions('Contact', 'Education', DEFAULT_EDUCATION_OPTIONS).map(o => typeof o === 'string' ? o : o.value),
+    [getDropdownOptions, dropdownMenus]
+  );
+  const OCCUPATION_TYPE_OPTIONS = useMemo(
+    () => getDropdownOptions('Contact', 'Occupation', DEFAULT_OCCUPATION_TYPE_OPTIONS).map(o => typeof o === 'string' ? o : o.value),
+    [getDropdownOptions, dropdownMenus]
+  );
+  const genderOptions = useMemo(() => {
+    const raw = getDropdownOptions('Contact', 'Gender', ['Male', 'Female', 'Other']);
+    return raw.map(opt => {
+      const v = typeof opt === 'string' ? opt : opt.value;
+      const l = typeof opt === 'string' ? opt : opt.label;
+      const u = v.trim().toUpperCase();
+      if (u === 'MALE' || u === 'FEMALE' || u === 'OTHER') return { value: u, label: l };
+      return { value: v, label: l };
+    });
+  }, [getDropdownOptions, dropdownMenus]);
+  const maritalStatusOptions = useMemo(() => {
+    const raw = getDropdownOptions('Contact', 'Marital Status', ['Single', 'Married', 'Divorced', 'Widowed']);
+    return raw.map(opt => {
+      const v = typeof opt === 'string' ? opt : opt.value;
+      const l = typeof opt === 'string' ? opt : opt.label;
+      const u = v.trim().toUpperCase();
+      if (['SINGLE', 'MARRIED', 'DIVORCED', 'WIDOWED'].includes(u)) return { value: u, label: l };
+      return { value: v, label: l };
+    });
+  }, [getDropdownOptions, dropdownMenus]);
+  const relationOptions = useMemo(() => {
+    const configured = getDropdownOptions('Contact', 'Relationships', []).map(o => typeof o === 'string' ? o : o.value);
+    const seen = new Set(RELATION_OPTIONS.map(r => r.label.toLowerCase()));
+    const result = [...RELATION_OPTIONS];
+    configured.forEach(item => {
+      const t = String(item || '').trim();
+      if (!t || seen.has(t.toLowerCase())) return;
+      seen.add(t.toLowerCase());
+      result.push({ value: t.toUpperCase().replace(/[^A-Z0-9]+/g, '_'), label: t });
+    });
+    return result;
+  }, [getDropdownOptions, dropdownMenus]);
   const firstNameInputRef = useRef<HTMLInputElement | null>(null);
   const savingRef = useRef(false);
   const [isSaving, setIsSaving] = useState(false);
   const [formData, setFormData] = useState<Record<string, any>>(() => buildInitialFormData(initialData, primaryContact));
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [isViewMode, setIsViewMode] = useState<boolean>(Boolean(isEditing));
+
+  const districtOptions = useMemo(() => {
+    const stateDistricts = formData.state ? (INDIAN_DISTRICTS_BY_STATE[formData.state] || []) : [];
+    const configuredDistricts = getDropdownOptions('Contact', 'District', []).map(o => typeof o === 'string' ? o : o.value);
+    return [...new Set([...stateDistricts, ...configuredDistricts])].sort((a, b) => a.localeCompare(b));
+  }, [formData.state, getDropdownOptions, dropdownMenus]);
 
   const toggleCollapse = (key: string) => {
     setCollapsed(prev => ({ ...prev, [key]: !prev[key] }));
@@ -653,7 +697,7 @@ export default function FamilyMemberModal({
               disabled={isViewMode}
             >
               <option value="">-- Choose Relation --</option>
-              {RELATION_OPTIONS.map(r => (
+              {relationOptions.map(r => (
                 <option key={r.value} value={r.value}>{r.label}</option>
               ))}
             </select>
@@ -807,9 +851,9 @@ export default function FamilyMemberModal({
                       onChange={e => setFormData(p => ({ ...p, gender: e.target.value }))}
                     >
                       <option value="">Select Gender</option>
-                      <option value="MALE">Male</option>
-                      <option value="FEMALE">Female</option>
-                      <option value="OTHER">Other</option>
+                      {genderOptions.map(opt => (
+                        <option key={opt.value} value={opt.value}>{opt.label}</option>
+                      ))}
                     </select>
                   </div>
                   <div>
@@ -822,10 +866,9 @@ export default function FamilyMemberModal({
                       onChange={e => setFormData(p => ({ ...p, maritalStatus: e.target.value }))}
                     >
                       <option value="">Select Status</option>
-                      <option value="SINGLE">Single</option>
-                      <option value="MARRIED">Married</option>
-                      <option value="DIVORCED">Divorced</option>
-                      <option value="WIDOWED">Widowed</option>
+                      {maritalStatusOptions.map(opt => (
+                        <option key={opt.value} value={opt.value}>{opt.label}</option>
+                      ))}
                     </select>
                   </div>
                   {formData.maritalStatus === 'MARRIED' && (
@@ -1203,10 +1246,10 @@ export default function FamilyMemberModal({
                     </label>
                     <DatalistInput
                       className="input w-full focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 rounded-xl transition-all"
-                      placeholder={formData.state ? "Select or search District" : "Select State first"}
+                      placeholder="Select or search District"
                       value={formData.district || ''}
                       disabled={isViewMode}
-                      options={formData.state ? (INDIAN_DISTRICTS_BY_STATE[formData.state] || []) : []}
+                      options={districtOptions}
                       onChange={val => setFormData(p => ({ ...p, district: val }))}
                     />
                   </div>

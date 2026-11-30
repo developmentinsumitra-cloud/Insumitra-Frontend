@@ -20,12 +20,12 @@ import DocumentsTable from '@comps/common/DocumentsTable';
 import { useForm } from 'react-hook-form';
 import { z } from 'zod';
 import { zodResolver } from '@hookform/resolvers/zod';
-import { format, addYears } from 'date-fns';
+import { format } from 'date-fns';
 import { DatePicker } from '@comps/common/DatePicker';
 import CustomSelect from '@comps/common/CustomSelect';
 import { getActiveDropdownOptions, isCategoryMatch } from '../../utils/masterDropdowns';
 import { useMasterDropdowns } from '../../hooks/useMasterDropdowns';
-import { formatPolicyRelationship } from './CreatePolicyModal';
+import { formatPolicyRelationship, matchContactRelationshipByName, calculatePolicyEndDateYmd, calculatePolicyDurationYears } from './CreatePolicyModal';
 import { PolicyRidersSelector } from './PolicyRidersSelector';
 import PhcFamilyAllocations, { PhcFamilyAllocationButton, sumPhcFamilyAllocations, type PhcFamilyAllocation } from './PhcFamilyAllocations';
 import ClaimDetailModal from '../Claims/ClaimDetailModal';
@@ -400,7 +400,7 @@ export const policyFormSchema = z.object({
   premiumAmount: z.coerce.number().positive('Enter a valid premium'),
   startDate: z.string().min(1, 'Start date required'),
   endDate: z.string().min(1, 'End date required'),
-  paymentFrequency: z.enum(['YEARLY', 'HALF_YEARLY', 'QUARTERLY', 'MONTHLY', 'SINGLE']),
+  paymentFrequency: z.string().min(1),
   riders: z.preprocess((v) => {
     if (Array.isArray(v)) return v.filter(Boolean).map(String);
     if (typeof v === 'string' && v.trim()) return [v.trim()];
@@ -882,11 +882,7 @@ export function parseExtraNotes(notesText?: string | null): Record<string, any> 
 }
 
 const getPolicyDurationYears = (startDate?: string, endDate?: string): number | null => {
-  if (!startDate || !endDate) return null;
-  const start = new Date(startDate);
-  const end = new Date(endDate);
-  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || end < start) return null;
-  return Math.max(1, Math.round((end.getTime() - start.getTime()) / (365.25 * 24 * 60 * 60 * 1000)));
+  return calculatePolicyDurationYears(startDate, endDate);
 };
 
 export const policyEditFormSchema = z.object({
@@ -896,7 +892,7 @@ export const policyEditFormSchema = z.object({
   endDate: z.string().min(1, 'End date required'),
   nextDueDate: z.string().optional(),
   maturityDate: z.string().optional(),
-  paymentFrequency: z.enum(['YEARLY', 'HALF_YEARLY', 'QUARTERLY', 'MONTHLY', 'SINGLE']),
+  paymentFrequency: z.string().min(1),
   agentCode: z.string().optional(),
   notes: z.string().optional(),
   riders: z.preprocess((v) => {
@@ -1084,6 +1080,56 @@ export default function Policies() {
     ]);
   }, [getOptions, dropdownMenus]);
 
+  const paymentFrequencyOptions = useMemo(() => {
+    const raw = getOptions('Policy', 'Payment Frequency', [
+      { value: 'YEARLY', label: 'Yearly' },
+      { value: 'HALF_YEARLY', label: 'Half Yearly' },
+      { value: 'QUARTERLY', label: 'Quarterly' },
+      { value: 'MONTHLY', label: 'Monthly' },
+      { value: 'SINGLE', label: 'One Time' },
+    ]);
+    return raw.map(opt => {
+      const val = typeof opt === 'string' ? opt : opt.value;
+      const lbl = typeof opt === 'string' ? opt : opt.label;
+      const u = val.trim().toUpperCase().replace(/[\s-]+/g, '_');
+      if (u === 'YEARLY') return { value: 'YEARLY', label: lbl };
+      if (u === 'HALF_YEARLY') return { value: 'HALF_YEARLY', label: lbl };
+      if (u === 'QUARTERLY') return { value: 'QUARTERLY', label: lbl };
+      if (u === 'MONTHLY') return { value: 'MONTHLY', label: lbl };
+      if (u === 'SINGLE' || u === 'ONE_TIME') return { value: 'SINGLE', label: lbl };
+      return { value: val, label: lbl };
+    });
+  }, [getOptions, dropdownMenus]);
+
+  const relationshipOptions = useMemo(() => {
+    const defaults = [
+      'Spouse', 'Husband', 'Wife', 'Son', 'Daughter', 'Father', 'Mother',
+      'Brother', 'Sister', 'Uncle', 'Aunt / Unty', 'Nephew', 'Niece', 'Child',
+      'Grandfather', 'Grandmother', 'Grandson', 'Granddaughter', 'In-Law', 'Dependent', 'Other',
+    ];
+    const configured = getOptions('Contact', 'Relationships', []).map(o => typeof o === 'string' ? o : o.value);
+    const seen = new Set<string>();
+    const combined: Array<{ value: string; label: string }> = [];
+    for (const item of [...configured, ...defaults]) {
+      const t = String(item || '').trim();
+      if (!t || seen.has(t.toLowerCase())) continue;
+      seen.add(t.toLowerCase());
+      combined.push({ value: t, label: t });
+    }
+    return combined;
+  }, [getOptions, dropdownMenus]);
+
+  const connectedGenderOptions = useMemo(() => {
+    const raw = getOptions('Contact', 'Gender', ['Male', 'Female', 'Other']);
+    return raw.map(opt => {
+      const v = typeof opt === 'string' ? opt : opt.value;
+      const l = typeof opt === 'string' ? opt : opt.label;
+      const u = v.trim().toUpperCase();
+      if (u === 'MALE' || u === 'FEMALE' || u === 'OTHER') return { value: u, label: l };
+      return { value: v, label: l };
+    });
+  }, [getOptions, dropdownMenus]);
+
   const [customDropdownValues, setCustomDropdownValues] = useState<Record<string, string>>({});
   const [emiSelectedMonth, setEmiSelectedMonth] = useState(() =>
     new Date().toLocaleDateString('en-US', { month: 'long', year: 'numeric' })
@@ -1206,13 +1252,8 @@ export default function Policies() {
     if (activePhcYearNo === 1) {
       return phcFamilyAllocations.filter(a => !a.yearNo || a.yearNo === 1);
     }
-    const savedForYear = phcFamilyAllocations.filter(a => a.yearNo === activePhcYearNo);
-    if (savedForYear.length > 0 || phcYearCustomAllocations[activePhcYearNo]) {
-      return savedForYear;
-    }
-    const baseYearAllocations = phcFamilyAllocations.filter(a => !a.yearNo || a.yearNo === 1);
-    return cloneAllocationsForYear(baseYearAllocations, activePhcYearNo);
-  }, [phcFamilyAllocations, activePhcYearNo, phcYearCustomAllocations, cloneAllocationsForYear]);
+    return phcFamilyAllocations.filter(a => a.yearNo === activePhcYearNo);
+  }, [phcFamilyAllocations, activePhcYearNo]);
   const setActiveYearFamilyAllocations = (nextForYear: PhcFamilyAllocation[]) => {
     if (activePhcYearNo > 1) {
       setPhcYearCustomAllocations(prev => ({ ...prev, [activePhcYearNo]: true }));
@@ -1342,7 +1383,7 @@ export default function Policies() {
         isCovered: true,
         isNominee: false,
         nomineeName: '',
-        nomineeRelation: 'Spouse',
+        nomineeRelation: '',
         nomineeContact: '',
         nomineeDob: '',
         nomineePercentage: 100,
@@ -1356,7 +1397,20 @@ export default function Policies() {
 
   const updateConnectedPerson = (id: string, updates: Partial<ConnectedPersonItem>) => {
     setConnectedPersons(prev =>
-      prev.map(p => (p.id === id ? { ...p, ...updates } : p))
+      prev.map(p => {
+        if (p.id !== id) return p;
+        const next: ConnectedPersonItem = { ...p, ...updates };
+        if (updates.relationship !== undefined && updates.nomineeRelation === undefined) {
+          const isSamePerson = !next.nomineeName || next.nomineeName.trim().toLowerCase() === next.name.trim().toLowerCase();
+          const prevRel = (p.relationship || '').trim().toLowerCase();
+          const prevNomRel = (p.nomineeRelation || '').trim().toLowerCase();
+          const isSpouseVariant = ['spouse', 'husband', 'wife'].includes(prevNomRel);
+          if (!next.isNominee || !prevNomRel || prevNomRel === prevRel || (isSamePerson && isSpouseVariant)) {
+            next.nomineeRelation = next.isNominee ? updates.relationship : '';
+          }
+        }
+        return next;
+      })
     );
   };
 
@@ -1453,6 +1507,13 @@ export default function Policies() {
   };
   const [tempFilters, setTempFilters] = useState(defaultFilters);
   const [appliedFilters, setAppliedFilters] = useState(defaultFilters);
+
+  const updateFilterField = (key: string, value: any) => {
+    const updated = { ...tempFilters, [key]: value };
+    setTempFilters(updated);
+    setAppliedFilters(updated);
+    setPage(1);
+  };
 
   const activePoliciesFilterCount = useMemo(() => {
     let count = 0;
@@ -1717,16 +1778,37 @@ export default function Policies() {
       ? DEFAULT_COMPANIES_BY_TYPE[filterCat]
       : PRIMARY_DEFAULT_COMPANIES;
 
+    const configuredCompanies = getOptions('Insurance Company', 'Insurance Company Names', [])
+      .map(o => (typeof o === 'string' ? o : o.value).trim())
+      .filter(Boolean)
+      .filter(comp => {
+        if (!filterCat || filterCat === 'OTHER') return true;
+        const primaryCat = COMPANY_PRIMARY_CATEGORY[comp]?.toUpperCase();
+        if (primaryCat) return primaryCat === filterCat || isCategoryMatch(primaryCat, filterCat);
+        const typeEntry = Object.entries(DEFAULT_COMPANIES_BY_TYPE).find(([, list]) =>
+          (list as string[]).some(c => c.toLowerCase() === comp.toLowerCase() || isCompanyMatch(c, comp))
+        );
+        if (typeEntry) return typeEntry[0].toUpperCase() === filterCat || isCategoryMatch(typeEntry[0], filterCat);
+        return true;
+      });
+
     const allDbCompanies = Array.from(new Set(plansList.map((p: any) => p.company?.name).filter(Boolean)));
 
-    return Array.from(
-      new Set([
-        ...defaultsForType,
-        ...listFromPlans,
-        ...(!filterCat || filterCat === 'OTHER' ? allDbCompanies : []),
-      ])
-    ).filter(Boolean) as string[];
-  }, [plansList, selectedCompanyCategory, selectedType]);
+    const seen = new Set<string>();
+    const combined: string[] = [];
+    for (const c of [
+      ...configuredCompanies,
+      ...defaultsForType,
+      ...listFromPlans,
+      ...(!filterCat || filterCat === 'OTHER' ? allDbCompanies : []),
+    ]) {
+      const name = String(c || '').trim();
+      if (!name || seen.has(name.toLowerCase())) continue;
+      seen.add(name.toLowerCase());
+      combined.push(name);
+    }
+    return combined;
+  }, [plansList, selectedCompanyCategory, selectedType, getOptions, dropdownMenus]);
 
   const availablePlans = useMemo(() => {
     if (!selectedCompany) return [];
@@ -1758,16 +1840,6 @@ export default function Policies() {
 
     return plansList;
   }, [plansList, selectedPlanCategory, selectedCompanyCategory, selectedType, selectedCompany]);
-
-  // Derived filter options
-  const filterPlansOptions = useMemo(() => {
-    return plansList;
-  }, [plansList]);
-
-  const filterCompaniesOptions = useMemo(() => {
-    const fromPlans = plansList.map((p: any) => p.company?.name).filter(Boolean);
-    return Array.from(new Set([...PRIMARY_DEFAULT_COMPANIES, ...fromPlans])).filter(Boolean) as string[];
-  }, [plansList]);
 
   // Fetch policies: get all in 1 query for client-side filtering (0 ops)
   const { data, isLoading } = usePolicies({ limit: 2000 });
@@ -1817,9 +1889,45 @@ export default function Policies() {
     return list;
   }, [data, user, employeeResults?.data]);
 
+  // Derived filter options
+  const filterPlansOptions = useMemo(() => {
+    const fromPlans = plansList.map((p: any) => ({ id: p.id, name: p.name }));
+    const existingPlanNames = new Set(fromPlans.map((p: any) => (p.name || '').toLowerCase().trim()));
+    (rawPolicies || []).forEach((p: any) => {
+      const extra = parseExtraNotes(p.notes);
+      const name = (extra.productName || extra.planName || (p as any).productName || p.plan?.name || '').trim();
+      if (name && !existingPlanNames.has(name.toLowerCase())) {
+        existingPlanNames.add(name.toLowerCase());
+        fromPlans.push({ id: name, name });
+      }
+    });
+    return fromPlans;
+  }, [plansList, rawPolicies]);
+
+  const filterCompaniesOptions = useMemo(() => {
+    const fromPlans = plansList.map((p: any) => p.company?.name).filter(Boolean);
+    const fromPolicies = (rawPolicies || []).map((p: any) => {
+      const extra = parseExtraNotes(p.notes);
+      return (extra.companyName || p.plan?.company?.name || (p as any).insuranceCompany || (p as any).companyName || '').trim();
+    }).filter(Boolean);
+    return Array.from(new Set([...PRIMARY_DEFAULT_COMPANIES, ...fromPlans, ...fromPolicies])).filter(Boolean).sort() as string[];
+  }, [plansList, rawPolicies]);
+
   // Client-side Filter Logic
   const filteredPolicies = useMemo(() => {
     let list: Policy[] = rawPolicies;
+
+    const parseFilterDate = (val?: string | null) => {
+      if (!val) return null;
+      const d = new Date(val);
+      if (!isNaN(d.getTime())) return d;
+      const parts = String(val).split(/[\/\-\.]/);
+      if (parts.length === 3) {
+        if (parts[0].length === 4) return new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]));
+        return new Date(Number(parts[2]), Number(parts[1]) - 1, Number(parts[0]));
+      }
+      return null;
+    };
 
     // Quick Select filters
     if (selectedQuickFilter !== 'ALL') {
@@ -1851,63 +1959,65 @@ export default function Policies() {
       });
     }
 
-    // Agency Filter
-    if (appliedFilters.agency) {
-      list = list.filter((p: any) => p.agentCode === appliedFilters.agency);
-    }
-
-    // Company Filter
+    // Company Filter (matches Insurance Company name from DB, notes, or plan)
     if (appliedFilters.company) {
+      const target = appliedFilters.company.toLowerCase().trim();
       list = list.filter((p: any) => {
-        const comp = (p.plan?.company?.name || '').toLowerCase();
-        return comp.includes(appliedFilters.company.toLowerCase());
+        const extra = parseExtraNotes(p.notes);
+        const comp = (extra.companyName || p.plan?.company?.name || (p as any).insuranceCompany || (p as any).companyName || '').toLowerCase().trim();
+        return comp === target || comp.includes(target) || target.includes(comp && comp !== '—' ? comp : '___NOMATCH___');
       });
     }
 
     // Company Category Filter
     if (appliedFilters.companyCategory) {
+      const target = appliedFilters.companyCategory.toUpperCase().trim();
       list = list.filter((p: any) => {
         const extra = parseExtraNotes(p.notes);
-        const cat = (extra.companyCategory || p.plan?.company?.category || p.plan?.category || '').toUpperCase();
-        return cat.includes(appliedFilters.companyCategory.toUpperCase());
+        const cat = (extra.companyCategory || p.plan?.company?.category || (p as any).insuranceCompanyCategory || p.plan?.category || '').toUpperCase().trim();
+        return cat === target || cat.includes(target) || target.includes(cat && cat !== '—' ? cat : '___NOMATCH___');
       });
     }
 
     // Plan Category Filter
     if (appliedFilters.planCategory) {
+      const target = appliedFilters.planCategory.toUpperCase().trim();
       list = list.filter((p: any) => {
         const extra = parseExtraNotes(p.notes);
-        const cat = (extra.planCategory || p.plan?.category || '').toUpperCase();
-        return cat.includes(appliedFilters.planCategory.toUpperCase());
+        const cat = (extra.planCategory || p.plan?.category || (p as any).insurancePlanCategory || '').toUpperCase().trim();
+        return cat === target || cat.includes(target) || target.includes(cat && cat !== '—' ? cat : '___NOMATCH___');
       });
     }
 
     // Plan Filter
     if (appliedFilters.plan) {
+      const target = appliedFilters.plan.toLowerCase().trim();
       list = list.filter((p: any) => {
-        const pId = p.plan?.id || p.planId || '';
-        const pName = (p.plan?.name || '').toLowerCase();
-        return pId === appliedFilters.plan || pName.includes(appliedFilters.plan.toLowerCase());
+        const extra = parseExtraNotes(p.notes);
+        const pId = String(p.plan?.id || p.planId || '').toLowerCase().trim();
+        const pName = (extra.productName || extra.planName || p.plan?.name || (p as any).productName || '').toLowerCase().trim();
+        return pId === target || pName === target || pName.includes(target) || target.includes(pName && pName !== '—' ? pName : '___NOMATCH___');
       });
     }
 
     // Business Category Filter
     if (appliedFilters.businessCategory) {
+      const target = appliedFilters.businessCategory.toUpperCase().trim();
       list = list.filter((p: any) => {
         const extra = parseExtraNotes(p.notes);
-        const bCat = (extra.customerCategory || (p.businessType ? (p.businessType === 'FRESH' ? 'Fresh' : p.businessType === 'PORT' ? 'Port' : p.businessType === 'RENEWAL' ? 'Renewal' : p.businessType) : '') || p.policyType || p.type || '').toUpperCase();
-        return bCat === appliedFilters.businessCategory.toUpperCase();
+        const bCat = (extra.customerCategory || (p.businessType ? (p.businessType === 'FRESH' ? 'Fresh' : p.businessType === 'PORT' ? 'Port' : p.businessType === 'RENEWAL' ? 'Renewal' : p.businessType) : '') || p.policyType || p.type || '').toUpperCase().trim();
+        return bCat === target || bCat.includes(target);
       });
     }
 
     // Status Filter
     if (appliedFilters.status) {
+      const targetStatus = appliedFilters.status.toUpperCase().trim();
       list = list.filter((p: any) => {
-        const targetStatus = appliedFilters.status.toUpperCase();
-        const rawStatus = String(p.status || '').toUpperCase();
+        const rawStatus = String(p.status || '').toUpperCase().trim();
         if (rawStatus === targetStatus) return true;
         const disp = getPolicyStatusDisplay(p);
-        const dispLabel = disp.label.toUpperCase();
+        const dispLabel = disp.label.toUpperCase().trim();
         if (targetStatus === 'INFORCE' && (dispLabel === 'INFORCE' || rawStatus === 'ACTIVE')) return true;
         if (targetStatus === 'RENEWAL_DUE' && dispLabel.includes('RENEWAL DUE')) return true;
         if (targetStatus === 'GRACE_PERIOD' && dispLabel.includes('GRACE PERIOD')) return true;
@@ -1920,84 +2030,101 @@ export default function Policies() {
 
     // Policy Type Filter
     if (appliedFilters.policyType) {
+      const target = appliedFilters.policyType.toLowerCase().trim();
       list = list.filter((p: any) => {
         const extra = parseExtraNotes(p.notes);
-        const pType = (extra.policyType || p.policyCategory || p.type || p.policyType || '').toLowerCase();
-        return pType.includes(appliedFilters.policyType.toLowerCase());
+        const pType = (extra.policyType || p.policyCategory || p.type || p.policyType || '').toLowerCase().trim();
+        return pType.includes(target) || target.includes(pType && pType !== '—' ? pType : '___NOMATCH___');
       });
     }
 
     // Agency / Agent Name Filter
     if (appliedFilters.agency || appliedFilters.agentName) {
-      const term = (appliedFilters.agency || appliedFilters.agentName).toLowerCase();
+      const term = (appliedFilters.agency || appliedFilters.agentName).toLowerCase().trim();
       list = list.filter((p: any) => {
         const extra = parseExtraNotes(p.notes);
-        const code = (p.agentCode || '').toLowerCase();
-        const empName = (p.assignedEmployee?.employeeProfile?.firstName || '').toLowerCase();
-        const extraAgent = (extra.agentName || '').toLowerCase();
-        return code.includes(term) || empName.includes(term) || extraAgent.includes(term);
+        const code = (p.agentCode || '').toLowerCase().trim();
+        const empName = (p.assignedEmployee?.employeeProfile?.firstName ? `${p.assignedEmployee.employeeProfile.firstName} ${p.assignedEmployee.employeeProfile.lastName || ''}` : `${p.assignedEmployee?.firstName || ''} ${p.assignedEmployee?.lastName || ''}`).toLowerCase().trim();
+        const extraAgent = (extra.agentName || '').toLowerCase().trim();
+        return (code && (code === term || code.includes(term))) ||
+               (extraAgent && (extraAgent === term || extraAgent.includes(term) || term.includes(extraAgent))) ||
+               (empName && empName.includes(term));
       });
     }
 
     // Family Size Filter
     if (appliedFilters.familySize) {
-      const targetSize = Number(appliedFilters.familySize);
+      const target = appliedFilters.familySize.trim().toLowerCase();
+      const targetNum = parseInt(target.replace(/\D/g, ''), 10);
       list = list.filter((p: any) => {
-        const size = p.connectedPersons?.length ? p.connectedPersons.length + 1 : 1;
-        return targetSize >= 5 ? size >= 5 : size === targetSize;
+        const extra = parseExtraNotes(p.notes);
+        const fSizeNotes = String(extra.familySize || extra['Family Sizes'] || '').trim().toLowerCase();
+        if (fSizeNotes && (fSizeNotes === target || fSizeNotes.includes(target))) return true;
+        const size = p.connectedPersons?.length ? p.connectedPersons.length + 1 : (Array.isArray(p.members) && p.members.length ? p.members.length : 1);
+        if (!isNaN(targetNum) && targetNum > 0) {
+          return targetNum >= 5 ? size >= 5 : size === targetNum;
+        }
+        return false;
       });
     }
 
     // Insured Person Filter
     if (appliedFilters.insuredPerson) {
-      const q = appliedFilters.insuredPerson.toLowerCase();
+      const q = appliedFilters.insuredPerson.toLowerCase().trim();
       list = list.filter((p: any) => {
         const extra = parseExtraNotes(p.notes);
         const name = (extra.insuredPerson || `${p.contact?.firstName || ''} ${p.contact?.lastName || ''}`).toLowerCase();
-        return name.includes(q);
+        const members = Array.isArray(p.members) ? p.members.map((m: any) => (m.name || '').toLowerCase()).join(' ') : '';
+        const connected = Array.isArray(p.connectedPersons) ? p.connectedPersons.map((c: any) => (c.name || '').toLowerCase()).join(' ') : '';
+        return name.includes(q) || members.includes(q) || connected.includes(q);
       });
     }
 
     // City Filter
     if (appliedFilters.city) {
+      const q = appliedFilters.city.toLowerCase().trim();
       list = list.filter((p: any) => {
         const extra = parseExtraNotes(p.notes);
-        const city = (extra.policyZoneLocationCity || p.contact?.address?.city || p.contact?.city || '').toLowerCase();
-        return city.includes(appliedFilters.city.toLowerCase());
+        const city = (extra.policyZoneLocationCity || extra.policyZoneCity || p.contact?.addresses?.[0]?.city || (p.contact as any)?.address?.city || p.contact?.city || '').toLowerCase();
+        return city.includes(q);
       });
     }
 
     // Zone Location Tier Filter
     if (appliedFilters.zoneTier) {
+      const q = appliedFilters.zoneTier.toLowerCase().trim();
       list = list.filter((p: any) => {
-        const tier = (p.zoneTier || p.notes || '').toLowerCase();
-        return tier.includes(appliedFilters.zoneTier.toLowerCase());
+        const extra = parseExtraNotes(p.notes);
+        const tier = (extra.policyZoneLocationTier || p.zoneTier || p.notes || '').toLowerCase();
+        return tier.includes(q);
       });
     }
 
     // Sum Insured filter
     if (appliedFilters.sumInsuredMin) {
-      list = list.filter((p: any) => (p.sumAssured ?? 0) >= Number(appliedFilters.sumInsuredMin));
+      list = list.filter((p: any) => (p.sumAssured ?? (p as any).sumInsured ?? 0) >= Number(appliedFilters.sumInsuredMin));
     }
     if (appliedFilters.sumInsuredMax) {
-      list = list.filter((p: any) => (p.sumAssured ?? 0) <= Number(appliedFilters.sumInsuredMax));
+      list = list.filter((p: any) => (p.sumAssured ?? (p as any).sumInsured ?? 0) <= Number(appliedFilters.sumInsuredMax));
     }
 
     // Deductible Filter
     if (appliedFilters.deductible) {
+      const q = appliedFilters.deductible.toLowerCase().trim();
       list = list.filter((p: any) => {
         const extra = parseExtraNotes(p.notes);
         const ded = (extra.deductible || p.deductible || '').toLowerCase();
-        return ded.includes(appliedFilters.deductible.toLowerCase());
+        return ded.includes(q);
       });
     }
 
     // Riders / Addons Filter
     if (appliedFilters.riders) {
+      const q = appliedFilters.riders.toLowerCase().trim();
       list = list.filter((p: any) => {
         const extra = parseExtraNotes(p.notes);
         const ridersStr = JSON.stringify(extra.riders || p.riders || '').toLowerCase();
-        return ridersStr.includes(appliedFilters.riders.toLowerCase());
+        return ridersStr.includes(q);
       });
     }
 
@@ -2026,10 +2153,14 @@ export default function Policies() {
 
     // Policy Term Filter
     if (appliedFilters.policyTerm) {
+      const q = appliedFilters.policyTerm.trim().toLowerCase();
+      const qNum = parseInt(q.replace(/\D/g, ''), 10);
       list = list.filter((p: any) => {
         const extra = parseExtraNotes(p.notes);
-        const termVal = String(extra.premiumPaymentPeriod || p.policyTerm || '');
-        return termVal.includes(appliedFilters.policyTerm);
+        const termVal = String(extra.policyTerm || extra.premiumPaymentPeriod || p.policyTerm || '').toLowerCase();
+        if (termVal.includes(q)) return true;
+        if (!isNaN(qNum) && qNum > 0 && termVal.includes(String(qNum))) return true;
+        return false;
       });
     }
 
@@ -2044,8 +2175,16 @@ export default function Policies() {
     // Age at Entry Filter
     if (appliedFilters.ageAtEntryMin || appliedFilters.ageAtEntryMax) {
       list = list.filter((p: any) => {
-        if (!p.startDate || !p.contact?.dateOfBirth) return true;
-        const entryAge = new Date(p.startDate).getFullYear() - new Date(p.contact.dateOfBirth).getFullYear();
+        const extra = parseExtraNotes(p.notes);
+        let entryAge: number | null = null;
+        if (extra.ageAtEntry) {
+          const parsed = parseInt(String(extra.ageAtEntry).replace(/\D/g, ''), 10);
+          if (!isNaN(parsed)) entryAge = parsed;
+        }
+        if (entryAge === null && p.startDate && p.contact?.dateOfBirth) {
+          entryAge = new Date(p.startDate).getFullYear() - new Date(p.contact.dateOfBirth).getFullYear();
+        }
+        if (entryAge === null) return true;
         if (appliedFilters.ageAtEntryMin && entryAge < Number(appliedFilters.ageAtEntryMin)) return false;
         if (appliedFilters.ageAtEntryMax && entryAge > Number(appliedFilters.ageAtEntryMax)) return false;
         return true;
@@ -2056,9 +2195,18 @@ export default function Policies() {
     if (appliedFilters.ageAtLastPremiumMin || appliedFilters.ageAtLastPremiumMax) {
       list = list.filter((p: any) => {
         const extra = parseExtraNotes(p.notes);
-        const lpDate = extra.lastPremiumDate || p.lastPremiumDate || p.endDate;
-        if (!lpDate || !p.contact?.dateOfBirth) return true;
-        const lpAge = new Date(lpDate).getFullYear() - new Date(p.contact.dateOfBirth).getFullYear();
+        let lpAge: number | null = null;
+        if (extra.ageAtLastPremium) {
+          const parsed = parseInt(String(extra.ageAtLastPremium).replace(/\D/g, ''), 10);
+          if (!isNaN(parsed)) lpAge = parsed;
+        }
+        if (lpAge === null) {
+          const lpDate = extra.lastPremiumDate || p.lastPremiumDate || p.endDate;
+          if (lpDate && p.contact?.dateOfBirth) {
+            lpAge = new Date(lpDate).getFullYear() - new Date(p.contact.dateOfBirth).getFullYear();
+          }
+        }
+        if (lpAge === null) return true;
         if (appliedFilters.ageAtLastPremiumMin && lpAge < Number(appliedFilters.ageAtLastPremiumMin)) return false;
         if (appliedFilters.ageAtLastPremiumMax && lpAge > Number(appliedFilters.ageAtLastPremiumMax)) return false;
         return true;
@@ -2068,9 +2216,19 @@ export default function Policies() {
     // Age at Maturity Filter
     if (appliedFilters.ageAtMaturityMin || appliedFilters.ageAtMaturityMax) {
       list = list.filter((p: any) => {
-        const matDate = p.maturityDate || p.endDate;
-        if (!matDate || !p.contact?.dateOfBirth) return true;
-        const matAge = new Date(matDate).getFullYear() - new Date(p.contact.dateOfBirth).getFullYear();
+        const extra = parseExtraNotes(p.notes);
+        let matAge: number | null = null;
+        if (extra.ageAtMaturity) {
+          const parsed = parseInt(String(extra.ageAtMaturity).replace(/\D/g, ''), 10);
+          if (!isNaN(parsed)) matAge = parsed;
+        }
+        if (matAge === null) {
+          const matDate = p.maturityDate || p.endDate;
+          if (matDate && p.contact?.dateOfBirth) {
+            matAge = new Date(matDate).getFullYear() - new Date(p.contact.dateOfBirth).getFullYear();
+          }
+        }
+        if (matAge === null) return true;
         if (appliedFilters.ageAtMaturityMin && matAge < Number(appliedFilters.ageAtMaturityMin)) return false;
         if (appliedFilters.ageAtMaturityMax && matAge > Number(appliedFilters.ageAtMaturityMax)) return false;
         return true;
@@ -2079,40 +2237,59 @@ export default function Policies() {
 
     // Policy Duration Date Range
     if (appliedFilters.startDateFrom) {
-      list = list.filter((p: any) => p.startDate && new Date(p.startDate) >= new Date(appliedFilters.startDateFrom));
+      const fromD = parseFilterDate(appliedFilters.startDateFrom);
+      if (fromD) list = list.filter((p: any) => p.startDate && new Date(p.startDate) >= fromD);
     }
     if (appliedFilters.startDateTo) {
-      list = list.filter((p: any) => p.startDate && new Date(p.startDate) <= new Date(appliedFilters.startDateTo));
+      const toD = parseFilterDate(appliedFilters.startDateTo);
+      if (toD) {
+        toD.setHours(23, 59, 59, 999);
+        list = list.filter((p: any) => p.startDate && new Date(p.startDate) <= toD);
+      }
     }
     if (appliedFilters.endDateFrom) {
-      list = list.filter((p: any) => p.endDate && new Date(p.endDate) >= new Date(appliedFilters.endDateFrom));
+      const fromD = parseFilterDate(appliedFilters.endDateFrom);
+      if (fromD) list = list.filter((p: any) => p.endDate && new Date(p.endDate) >= fromD);
     }
     if (appliedFilters.endDateTo) {
-      list = list.filter((p: any) => p.endDate && new Date(p.endDate) <= new Date(appliedFilters.endDateTo));
+      const toD = parseFilterDate(appliedFilters.endDateTo);
+      if (toD) {
+        toD.setHours(23, 59, 59, 999);
+        list = list.filter((p: any) => p.endDate && new Date(p.endDate) <= toD);
+      }
     }
 
     // Policy 1st Inception Date Filter
     if (appliedFilters.firstInceptionFrom) {
-      list = list.filter((p: any) => {
-        const extra = parseExtraNotes(p.notes);
-        const fDate = extra.firstPremiumDate || p.startDate;
-        return fDate && new Date(fDate) >= new Date(appliedFilters.firstInceptionFrom);
-      });
+      const fromD = parseFilterDate(appliedFilters.firstInceptionFrom);
+      if (fromD) {
+        list = list.filter((p: any) => {
+          const extra = parseExtraNotes(p.notes);
+          const fDate = parseFilterDate(extra.firstPremiumDate || p.startDate);
+          return fDate && fDate >= fromD;
+        });
+      }
     }
     if (appliedFilters.firstInceptionTo) {
-      list = list.filter((p: any) => {
-        const extra = parseExtraNotes(p.notes);
-        const fDate = extra.firstPremiumDate || p.startDate;
-        return fDate && new Date(fDate) <= new Date(appliedFilters.firstInceptionTo);
-      });
+      const toD = parseFilterDate(appliedFilters.firstInceptionTo);
+      if (toD) {
+        toD.setHours(23, 59, 59, 999);
+        list = list.filter((p: any) => {
+          const extra = parseExtraNotes(p.notes);
+          const fDate = parseFilterDate(extra.firstPremiumDate || p.startDate);
+          return fDate && fDate <= toD;
+        });
+      }
     }
 
     // Assigned To Filter
     if (appliedFilters.assignedTo) {
+      const target = appliedFilters.assignedTo;
       list = list.filter((p: any) => {
-        const target = appliedFilters.assignedTo;
         const allEmpIds = [
           p.assignedEmployeeId,
+          p.assignedEmployee?.id,
+          p.assignedEmployee?.userId,
           ...(Array.isArray(p.assignedEmployeeIds) ? p.assignedEmployeeIds : []),
           p.contact?.assignedEmployeeId,
           ...(Array.isArray(p.contact?.assignedEmployeeIds) ? p.contact.assignedEmployeeIds : []),
@@ -2132,69 +2309,88 @@ export default function Policies() {
 
     // Loan Provider Filter
     if (appliedFilters.loanProvider) {
+      const q = appliedFilters.loanProvider.toLowerCase().trim();
       list = list.filter((p: any) => {
         const extra = parseExtraNotes(p.notes);
-        const lp = (extra.emiGateway || p.loanProvider || '').toLowerCase();
-        return lp.includes(appliedFilters.loanProvider.toLowerCase());
+        const lp = (extra.loanProvider || extra.emiGateway || p.loanProvider || '').toLowerCase();
+        return lp.includes(q);
       });
     }
 
     // Installment Frequency Filter
     if (appliedFilters.installmentFrequency && appliedFilters.installmentFrequency !== 'ALL') {
-      list = list.filter((p: any) => p.paymentFrequency === appliedFilters.installmentFrequency);
+      const target = appliedFilters.installmentFrequency.toUpperCase().trim();
+      list = list.filter((p: any) => String(p.paymentFrequency || '').toUpperCase().trim() === target);
     }
 
     // No of Installments Filter
     if (appliedFilters.noOfInstallments) {
+      const target = String(appliedFilters.noOfInstallments).trim();
       list = list.filter((p: any) => {
         const extra = parseExtraNotes(p.notes);
-        const count = String(extra.noOfInstallments || p.noOfInstallments || '');
-        return count.includes(appliedFilters.noOfInstallments);
+        const count = String(extra.noOfInstallments || p.noOfInstallments || '').trim();
+        return count === target || count.includes(target);
       });
     }
 
     // 1st Installment Date Range Filter
     if (appliedFilters.firstInstallmentFrom) {
-      list = list.filter((p: any) => {
-        const extra = parseExtraNotes(p.notes);
-        const d = extra.firstPremiumDate || p.startDate;
-        return d && new Date(d) >= new Date(appliedFilters.firstInstallmentFrom);
-      });
+      const fromD = parseFilterDate(appliedFilters.firstInstallmentFrom);
+      if (fromD) {
+        list = list.filter((p: any) => {
+          const extra = parseExtraNotes(p.notes);
+          const d = parseFilterDate(extra.firstInstallmentDate || extra.firstPremiumDate || p.startDate);
+          return d && d >= fromD;
+        });
+      }
     }
     if (appliedFilters.firstInstallmentTo) {
-      list = list.filter((p: any) => {
-        const extra = parseExtraNotes(p.notes);
-        const d = extra.firstPremiumDate || p.startDate;
-        return d && new Date(d) <= new Date(appliedFilters.firstInstallmentTo);
-      });
+      const toD = parseFilterDate(appliedFilters.firstInstallmentTo);
+      if (toD) {
+        toD.setHours(23, 59, 59, 999);
+        list = list.filter((p: any) => {
+          const extra = parseExtraNotes(p.notes);
+          const d = parseFilterDate(extra.firstInstallmentDate || extra.firstPremiumDate || p.startDate);
+          return d && d <= toD;
+        });
+      }
     }
 
     // Last Installment Date Range Filter
     if (appliedFilters.lastInstallmentFrom) {
-      list = list.filter((p: any) => {
-        const extra = parseExtraNotes(p.notes);
-        const d = extra.lastPremiumDate || p.endDate;
-        return d && new Date(d) >= new Date(appliedFilters.lastInstallmentFrom);
-      });
+      const fromD = parseFilterDate(appliedFilters.lastInstallmentFrom);
+      if (fromD) {
+        list = list.filter((p: any) => {
+          const extra = parseExtraNotes(p.notes);
+          const d = parseFilterDate(extra.lastInstallmentDate || extra.lastPremiumDate || p.endDate);
+          return d && d >= fromD;
+        });
+      }
     }
     if (appliedFilters.lastInstallmentTo) {
-      list = list.filter((p: any) => {
-        const extra = parseExtraNotes(p.notes);
-        const d = extra.lastPremiumDate || p.endDate;
-        return d && new Date(d) <= new Date(appliedFilters.lastInstallmentTo);
-      });
+      const toD = parseFilterDate(appliedFilters.lastInstallmentTo);
+      if (toD) {
+        toD.setHours(23, 59, 59, 999);
+        list = list.filter((p: any) => {
+          const extra = parseExtraNotes(p.notes);
+          const d = parseFilterDate(extra.lastInstallmentDate || extra.lastPremiumDate || p.endDate);
+          return d && d <= toD;
+        });
+      }
     }
 
     // Bank Name Filter
     if (appliedFilters.bankName) {
+      const q = appliedFilters.bankName.toLowerCase().trim();
       list = list.filter((p: any) => {
-        const bk = (p.bankName || p.contact?.bankAccounts?.[0]?.bankName || '').toLowerCase();
-        return bk.includes(appliedFilters.bankName.toLowerCase());
+        const extra = parseExtraNotes(p.notes);
+        const bk = (extra.bankName || p.bankName || p.contact?.bankAccounts?.[0]?.bankName || '').toLowerCase();
+        return bk.includes(q);
       });
     }
 
     return list;
-  }, [data, selectedQuickFilter, search, appliedFilters]);
+  }, [rawPolicies, data, selectedQuickFilter, search, appliedFilters]);
 
   // Client-side Sorting Logic
   const sortedPolicies = useMemo(() => {
@@ -2366,7 +2562,7 @@ export default function Policies() {
       premiumAmount: isFieldRequired('premiumAmount', true) ? z.coerce.number().min(0, 'Enter a valid premium amount') : z.coerce.number().optional().or(z.literal('')),
       startDate: z.string().optional().or(z.literal('')),
       endDate: z.string().optional().or(z.literal('')),
-      paymentFrequency: z.enum(['YEARLY', 'HALF_YEARLY', 'QUARTERLY', 'MONTHLY', 'SINGLE']),
+      paymentFrequency: z.string().min(1),
       riders: z.preprocess((v) => {
         if (Array.isArray(v)) return v.filter(Boolean).map(String);
         if (typeof v === 'string' && v.trim()) return [v.trim()];
@@ -2426,7 +2622,7 @@ export default function Policies() {
       endDate: z.string().optional().or(z.literal('')),
       nextDueDate: isFieldRequired('nextDueDate', false) ? z.string().min(1, 'Required') : z.string().optional(),
       maturityDate: isFieldRequired('maturityDate', false) ? z.string().min(1, 'Required') : z.string().optional(),
-      paymentFrequency: z.enum(['YEARLY', 'HALF_YEARLY', 'QUARTERLY', 'MONTHLY', 'SINGLE']),
+      paymentFrequency: z.string().min(1),
       agentCode: isFieldRequired('agentCode', false) ? z.string().min(1, 'Required') : z.string().optional(),
       notes: isFieldRequired('notes', false) ? z.string().min(1, 'Required') : z.string().optional(),
       riders: z.preprocess((v) => {
@@ -2937,19 +3133,6 @@ export default function Policies() {
   }, [user, employeeResults, agencyRes]);
 
   useEffect(() => {
-    if (watchStartDate) {
-      const start = new Date(watchStartDate);
-      if (!isNaN(start.getTime())) {
-        const numYears = Number(durationYears) || 1;
-        const end = new Date(start);
-        end.setFullYear(start.getFullYear() + numYears);
-        setValue('endDate', end.toISOString().split('T')[0]);
-        setValue('maturityDate', end.toISOString().split('T')[0]);
-      }
-    }
-  }, [watchStartDate, durationYears, setValue]);
-
-  useEffect(() => {
     const baseDate = watchFirstPremiumDate || watchStartDate || format(new Date(), 'yyyy-MM-dd');
     let numInst = watchNoOfInstallments;
     const freq = watchPaymentFrequency || 'YEARLY';
@@ -3150,7 +3333,7 @@ export default function Policies() {
         isCovered: true,
         isNominee: false,
         nomineeName: '',
-        nomineeRelation: 'Spouse',
+        nomineeRelation: '',
         nomineeContact: '',
         nomineeDob: '',
         nomineePercentage: 100,
@@ -3177,9 +3360,15 @@ export default function Policies() {
           seen.add(k);
           const fresh = familyMembers.find(f => f.name.trim().toLowerCase() === k);
           if (fresh && fresh.relationship && fresh.relationship.toLowerCase() !== 'other') {
+            const prevRel = (p.relationship || '').trim().toLowerCase();
+            const prevNomRel = (p.nomineeRelation || '').trim().toLowerCase();
+            const isSpouseVariant = ['spouse', 'husband', 'wife'].includes(prevNomRel);
+            const isSamePerson = !p.nomineeName || p.nomineeName.trim().toLowerCase() === p.name.trim().toLowerCase();
+            const shouldSyncNomRel = !p.isNominee || !prevNomRel || prevNomRel === prevRel || (isSamePerson && isSpouseVariant);
             result.push({
               ...p,
               relationship: fresh.relationship,
+              nomineeRelation: shouldSyncNomRel ? (p.isNominee ? fresh.relationship : '') : p.nomineeRelation,
               gender: fresh.gender || p.gender,
               contactNo: p.contactNo || fresh.contactNo,
               dob: p.dob || fresh.dob,
@@ -3549,16 +3738,14 @@ export default function Policies() {
       initialPersons = (p as any).members.map((m: any) => {
         let relToUse = m.relationship;
         let genToUse = m.gender;
+        let isDirectRel = true;
         let contactNoToUse = cleanConnectedPhone(m.contactNo || m.phone || '');
         let dobToUse = m.dateOfBirth ? m.dateOfBirth.slice(0, 10) : (m.dob || '');
-        const mNameLower = (m.name || `${m.firstName || ''} ${m.lastName || ''}`).trim().toLowerCase();
+        const mName = (m.name || [m.firstName, m.middleName, m.lastName].filter(Boolean).join(' ')).trim();
+        const mNameLower = mName.toLowerCase();
         let matchedRel: any = null;
         if ((p as any).contact?.relationships) {
-          matchedRel = (p as any).contact.relationships.find((r: any) => {
-            const rc = r.relatedContact || r.contact;
-            const rNameLower = `${rc?.firstName || ''} ${rc?.lastName || ''}`.trim().toLowerCase();
-            return rNameLower && (rNameLower === mNameLower || mNameLower.includes(rNameLower) || rNameLower.includes(mNameLower));
-          });
+          matchedRel = matchContactRelationshipByName((p as any).contact.relationships, mName, false);
           if (matchedRel) {
             const rc = matchedRel.relatedContact || matchedRel.contact;
             if (matchedRel.relationshipType) {
@@ -3576,19 +3763,19 @@ export default function Policies() {
           }
         }
         if (!matchedRel && (p as any).contact?.relatedTo) {
-          const matchedRev = (p as any).contact.relatedTo.find((r: any) => {
-            const pc = r.primaryContact || r.contact;
-            const rNameLower = `${pc?.firstName || ''} ${pc?.lastName || ''}`.trim().toLowerCase();
-            return rNameLower && (rNameLower === mNameLower || mNameLower.includes(rNameLower) || rNameLower.includes(mNameLower));
-          });
+          const matchedRev = matchContactRelationshipByName((p as any).contact.relatedTo, mName, true);
           if (matchedRev) {
             const pc = matchedRev.primaryContact || matchedRev.contact;
-            if (matchedRev.relationshipType) {
-              relToUse = formatPolicyRelationship(matchedRev.relationshipType, genToUse || m.gender, false);
-            }
             if (pc?.gender) genToUse = pc.gender;
+            if (matchedRev.relationshipType) {
+              relToUse = matchedRev.relationshipType;
+              isDirectRel = false;
+            }
             if (!contactNoToUse && (pc?.phone || pc?.alternatePhone)) {
               contactNoToUse = cleanConnectedPhone(pc.phone || pc.alternatePhone);
+            }
+            if (!dobToUse && pc?.dateOfBirth) {
+              dobToUse = String(pc.dateOfBirth).slice(0, 10);
             }
           }
         }
@@ -3600,11 +3787,11 @@ export default function Policies() {
             if (!genToUse && matchedCp.gender) genToUse = matchedCp.gender;
           }
         }
-        const formattedRel = formatPolicyRelationship(relToUse, genToUse, true);
+        const formattedRel = formatPolicyRelationship(relToUse, genToUse, isDirectRel);
         return {
           id: m.id || String(Math.random()),
           addedAt: m.createdAt || m.addedAt || p.createdAt || new Date().toISOString(),
-          name: m.name || `${m.firstName || ''} ${m.lastName || ''}`.trim(),
+          name: mName,
           relationship: formattedRel,
           contactNo: contactNoToUse,
           dob: dobToUse,
@@ -3612,7 +3799,7 @@ export default function Policies() {
           isCovered: true,
           isNominee: false,
           nomineeName: '',
-          nomineeRelation: formattedRel || 'Spouse',
+          nomineeRelation: '',
           nomineeContact: '',
           nomineeDob: '',
           nomineePercentage: 100,
@@ -3621,22 +3808,14 @@ export default function Policies() {
 
       // Filter out stale members if contact has relationships defined
       if ((p as any).contact?.relationships && Array.isArray((p as any).contact.relationships) && (p as any).contact.relationships.length > 0) {
-        const validRelNames = new Set<string>((p as any).contact.relationships.map((r: any) => {
-          const rc = r.relatedContact || r.contact;
-          return String(`${rc?.firstName || ''} ${rc?.lastName || ''}`).trim().toLowerCase();
-        }));
         const notesCpNames = new Set<string>((extra.connectedPersons || []).map((cp: any) => String(cp.name || '').trim().toLowerCase()));
         const proposerLower = String(extra.insuredPerson || (p.contact ? `${p.contact.firstName} ${p.contact.lastName || ''}` : '')).trim().toLowerCase();
 
         initialPersons = initialPersons.filter(ip => {
           const ipNameLower = String(ip.name || '').trim().toLowerCase();
           if (proposerLower && ipNameLower === proposerLower) return true;
-          if (validRelNames.has(ipNameLower)) return true;
           if (notesCpNames.has(ipNameLower)) return true;
-          for (const relName of (Array.from(validRelNames) as string[])) {
-            if (relName && (ipNameLower.includes(relName) || relName.includes(ipNameLower))) return true;
-          }
-          return false;
+          return !!matchContactRelationshipByName((p as any).contact.relationships, ip.name, false);
         });
       }
     } else if (extra.connectedPersons && extra.connectedPersons.length > 0) {
@@ -3644,12 +3823,7 @@ export default function Policies() {
         let relToUse = cp.relationship;
         let genToUse = cp.gender;
         if ((!relToUse || relToUse.toUpperCase() === 'OTHER') && (p as any).contact?.relationships) {
-          const cpNameLower = (cp.name || '').trim().toLowerCase();
-          const matchedRel = (p as any).contact.relationships.find((r: any) => {
-            const rc = r.relatedContact || r.contact;
-            const rNameLower = `${rc?.firstName || ''} ${rc?.lastName || ''}`.trim().toLowerCase();
-            return rNameLower && (rNameLower === cpNameLower || cpNameLower.includes(rNameLower) || rNameLower.includes(cpNameLower));
-          });
+          const matchedRel = matchContactRelationshipByName((p as any).contact.relationships, cp.name || '', false);
           if (matchedRel) {
             relToUse = matchedRel.relationshipType;
             if (!genToUse && matchedRel.relatedContact?.gender) {
@@ -3669,7 +3843,7 @@ export default function Policies() {
           isCovered: true,
           isNominee: false,
           nomineeName: '',
-          nomineeRelation: formattedRel || 'Spouse',
+          nomineeRelation: '',
           nomineeContact: '',
           nomineeDob: '',
           nomineePercentage: 100,
@@ -3697,7 +3871,7 @@ export default function Policies() {
           isCovered: true,
           isNominee: false,
           nomineeName: '',
-          nomineeRelation: formattedRel || 'Spouse',
+          nomineeRelation: '',
           nomineeContact: '',
           nomineeDob: '',
           nomineePercentage: 100,
@@ -3725,7 +3899,7 @@ export default function Policies() {
           isCovered: true,
           isNominee: false,
           nomineeName: '',
-          nomineeRelation: formattedRel || 'Spouse',
+          nomineeRelation: '',
           nomineeContact: '',
           nomineeDob: '',
           nomineePercentage: 100,
@@ -3739,14 +3913,14 @@ export default function Policies() {
         initialPersons = nomList.map((n: any) => ({
           id: n.id || String(Math.random()),
           name: n.name || '',
-          relationship: n.relationship || 'Nominee',
+          relationship: n.relationship ? formatPolicyRelationship(n.relationship, n.gender, true) : 'Nominee',
           contactNo: n.phone || '',
           dob: n.dateOfBirth ? n.dateOfBirth.slice(0, 10) : '',
-          gender: 'MALE',
+          gender: n.gender || 'MALE',
           isCovered: false,
           isNominee: true,
           nomineeName: n.name || '',
-          nomineeRelation: n.relationship || '',
+          nomineeRelation: n.relationship ? formatPolicyRelationship(n.relationship, n.gender, true) : '',
           nomineeContact: n.phone || '',
           nomineeDob: n.dateOfBirth ? n.dateOfBirth.slice(0, 10) : '',
           nomineePercentage: n.sharePercent ?? 100,
@@ -3755,11 +3929,21 @@ export default function Policies() {
         initialPersons = initialPersons.map(person => {
           const match = nomList.find((n: any) => n.name?.toLowerCase() === person.name?.toLowerCase());
           if (match) {
+            const isSamePerson = !match.name || match.name.toLowerCase() === person.name?.toLowerCase();
+            const formattedNomRel = match.relationship ? formatPolicyRelationship(match.relationship, person.gender, true) : '';
+            const isSpouseVariant = ['spouse', 'husband', 'wife'].includes(formattedNomRel.toLowerCase());
+            const isPersonNonSpouse = person.relationship && !['spouse', 'husband', 'wife'].includes(person.relationship.toLowerCase());
+
+            let resolvedNomRel = formattedNomRel;
+            if (isSamePerson && ((isSpouseVariant && isPersonNonSpouse) || !resolvedNomRel)) {
+              resolvedNomRel = person.relationship;
+            }
+
             return {
               ...person,
               isNominee: true,
               nomineeName: match.name || person.nomineeName || person.name,
-              nomineeRelation: match.relationship || person.nomineeRelation || person.relationship,
+              nomineeRelation: resolvedNomRel || person.nomineeRelation || person.relationship,
               nomineeContact: cleanConnectedPhone(match.phone || person.nomineeContact) || (
                 (!match.name || match.name.toLowerCase() === person.name?.toLowerCase()) ? cleanConnectedPhone(person.contactNo) : ''
               ),
@@ -3775,14 +3959,14 @@ export default function Policies() {
         initialPersons = extra.nominees.map((n: any) => ({
           id: String(Math.random()),
           name: n.name || '',
-          relationship: n.relationship || 'Nominee',
+          relationship: n.relationship ? formatPolicyRelationship(n.relationship, undefined, true) : 'Nominee',
           contactNo: cleanConnectedPhone(n.contact || ''),
           dob: n.dob || '',
           gender: 'MALE',
           isCovered: false,
           isNominee: true,
           nomineeName: n.name || '',
-          nomineeRelation: n.relationship || '',
+          nomineeRelation: n.relationship ? formatPolicyRelationship(n.relationship, undefined, true) : '',
           nomineeContact: cleanConnectedPhone(n.contact || ''),
           nomineeDob: n.dob || '',
           nomineePercentage: n.sharePercent ?? 100,
@@ -3791,11 +3975,21 @@ export default function Policies() {
         initialPersons = initialPersons.map(person => {
           const match = extra.nominees.find((n: any) => n.name?.toLowerCase() === person.name?.toLowerCase());
           if (match) {
+            const isSamePerson = !match.name || match.name.toLowerCase() === person.name?.toLowerCase();
+            const formattedNomRel = match.relationship ? formatPolicyRelationship(match.relationship, person.gender, true) : '';
+            const isSpouseVariant = ['spouse', 'husband', 'wife'].includes(formattedNomRel.toLowerCase());
+            const isPersonNonSpouse = person.relationship && !['spouse', 'husband', 'wife'].includes(person.relationship.toLowerCase());
+
+            let resolvedNomRel = formattedNomRel;
+            if (isSamePerson && ((isSpouseVariant && isPersonNonSpouse) || !resolvedNomRel)) {
+              resolvedNomRel = person.relationship;
+            }
+
             return {
               ...person,
               isNominee: true,
               nomineeName: match.name || person.nomineeName || person.name,
-              nomineeRelation: match.relationship || person.nomineeRelation || person.relationship,
+              nomineeRelation: resolvedNomRel || person.nomineeRelation || person.relationship,
               nomineeContact: cleanConnectedPhone(match.contact || person.nomineeContact) || (
                 (!match.name || match.name.toLowerCase() === person.name?.toLowerCase()) ? cleanConnectedPhone(person.contactNo) : ''
               ),
@@ -3867,7 +4061,7 @@ export default function Policies() {
 
   const openCreatePolicy = () => {
     const todayStr = format(new Date(), 'yyyy-MM-dd');
-    const nextYearStr = format(addYears(new Date(), 1), 'yyyy-MM-dd');
+    const nextYearStr = calculatePolicyEndDateYmd(todayStr, 1);
     reset({
       paymentFrequency: 'YEARLY',
       status: 'INFORCE',
@@ -4282,12 +4476,19 @@ export default function Policies() {
         sortable: true,
         render: r => {
           const extra = parseExtraNotes(r.notes);
+          const formatNomRel = (rawRel: string | undefined, nomName: string | undefined) => {
+            if (!rawRel) return 'Other';
+            const normNomName = (nomName || '').trim().toLowerCase();
+            const matchedCp = (extra.connectedPersons || []).find((cp: any) => (cp.name || '').trim().toLowerCase() === normNomName);
+            const matchedMember = ((r as any).members || []).find((m: any) => (m.name || '').trim().toLowerCase() === normNomName);
+            return formatPolicyRelationship(rawRel, matchedCp?.gender || matchedMember?.gender, true);
+          };
           if (extra.nominees && extra.nominees.length > 0) {
             const nom = extra.nominees[0];
             return (
               <div className="text-sm">
                 <span className="font-extrabold text-purple-900">{nom.name}</span>
-                <span className="text-slate-500 font-medium ml-1">({nom.relationship})</span>
+                <span className="text-slate-500 font-medium ml-1">({formatNomRel(nom.relationship, nom.name)})</span>
                 {nom.dob && <span className="block text-[11px] text-slate-500 font-medium">DoB: {nom.dob}</span>}
               </div>
             );
@@ -4297,7 +4498,7 @@ export default function Policies() {
             return (
               <div className="text-sm">
                 <span className="font-extrabold text-purple-900">{nom.name}</span>
-                <span className="text-slate-500 font-medium ml-1">({nom.relationship})</span>
+                <span className="text-slate-500 font-medium ml-1">({formatNomRel(nom.relationship, nom.name)})</span>
                 {nom.dateOfBirth && <span className="block text-[11px] text-slate-500 font-medium">DoB: {nom.dateOfBirth.slice(0, 10)}</span>}
               </div>
             );
@@ -4585,7 +4786,7 @@ export default function Policies() {
       const assignedEmployeeId = body.assignedEmployeeId?.trim() ? body.assignedEmployeeId : undefined;
 
       const finalStartDate = body.startDate || format(new Date(), 'yyyy-MM-dd');
-      const finalEndDate = body.endDate || format(addYears(new Date(finalStartDate), Number(durationYears) || 1), 'yyyy-MM-dd');
+      const finalEndDate = body.endDate || calculatePolicyEndDateYmd(finalStartDate, Number(durationYears) || 1);
       const finalLifeTermFieldsEnabled = isLifeTermPlanCategory || (isLifeOrTerm && Boolean(body.emiCase ?? watchEmiCase));
       const finalMaturityDate = finalLifeTermFieldsEnabled ? (body.maturityDate || finalEndDate) : undefined;
       const finalLastInstDate = body.lastInstallmentDate || body.lastPremiumDate || watch('lastInstallmentDate') || watch('lastPremiumDate') || '';
@@ -4763,10 +4964,16 @@ export default function Policies() {
             extraNotes += `\nConnected Person ${idx + 1}: Name: ${p.name.trim()}, Relationship: ${p.relationship}, Contact: ${cleanConnectedPhone(p.contactNo) || 'N/A'}, DoB: ${p.dob || 'N/A'}, Gender: ${p.gender || 'MALE'}`;
           }
           if (p.isNominee) {
+            const isSame = !p.nomineeName || p.nomineeName.trim().toLowerCase() === p.name.trim().toLowerCase();
+            const nomRel = (p.nomineeRelation || '').trim();
+            const baseRel = (p.relationship || '').trim();
+            const isSpouseVariant = ['spouse', 'husband', 'wife'].includes(nomRel.toLowerCase());
+            const isPersonNonSpouse = baseRel && !['spouse', 'husband', 'wife'].includes(baseRel.toLowerCase());
+            const effectiveNomRel = (isSame && isSpouseVariant && isPersonNonSpouse) ? baseRel : (nomRel || baseRel || 'Other');
             const nomPhone = cleanConnectedPhone(p.nomineeContact) || (
-              (!p.nomineeName || p.nomineeName.trim().toLowerCase() === p.name.trim().toLowerCase()) ? cleanConnectedPhone(p.contactNo) : ''
+              isSame ? cleanConnectedPhone(p.contactNo) : ''
             );
-            extraNotes += `\nNominee Details ${idx + 1}: Name: ${p.nomineeName?.trim() || p.name.trim()}, Relationship: ${p.nomineeRelation || p.relationship}, Contact: ${nomPhone || 'N/A'}, DoB: ${p.nomineeDob || p.dob || 'N/A'}, Share: ${p.nomineePercentage}%`;
+            extraNotes += `\nNominee Details ${idx + 1}: Name: ${p.nomineeName?.trim() || p.name.trim()}, Relationship: ${effectiveNomRel}, Contact: ${nomPhone || 'N/A'}, DoB: ${p.nomineeDob || p.dob || 'N/A'}, Share: ${p.nomineePercentage}%`;
           }
         });
       }
@@ -4827,15 +5034,22 @@ export default function Policies() {
             });
           } catch { /* ignore */ }
           if (person.isNominee) {
+            const isSame = !person.nomineeName || person.nomineeName.trim().toLowerCase() === person.name.trim().toLowerCase();
+            const nomRel = (person.nomineeRelation || '').trim();
+            const baseRel = (person.relationship || '').trim();
+            const isSpouseVariant = ['spouse', 'husband', 'wife'].includes(nomRel.toLowerCase());
+            const isPersonNonSpouse = baseRel && !['spouse', 'husband', 'wife'].includes(baseRel.toLowerCase());
+            const effectiveNomRel = (isSame && isSpouseVariant && isPersonNonSpouse) ? baseRel : (nomRel || baseRel || 'Other');
+
             try {
               await policiesService.addNominee(editTarget.id, {
                 name: person.nomineeName?.trim() || person.name.trim(),
-                relationship: person.nomineeRelation || person.relationship || 'Other',
+                relationship: effectiveNomRel,
                 sharePercent: Number(person.nomineePercentage) || 100,
                 dateOfBirth: (person.nomineeDob || person.dob) ? new Date(person.nomineeDob || person.dob).toISOString() : undefined,
                 phone: (() => {
                   const digits = (cleanConnectedPhone(person.nomineeContact) || (
-                    (!person.nomineeName || person.nomineeName.trim().toLowerCase() === person.name.trim().toLowerCase()) ? cleanConnectedPhone(person.contactNo) : ''
+                    isSame ? cleanConnectedPhone(person.contactNo) : ''
                   )).replace(/\D/g, '');
                   return digits.length === 10 ? digits : undefined;
                 })(),
@@ -4888,15 +5102,22 @@ export default function Policies() {
             });
           } catch { /* ignore */ }
           if (person.isNominee) {
+            const isSame = !person.nomineeName || person.nomineeName.trim().toLowerCase() === person.name.trim().toLowerCase();
+            const nomRel = (person.nomineeRelation || '').trim();
+            const baseRel = (person.relationship || '').trim();
+            const isSpouseVariant = ['spouse', 'husband', 'wife'].includes(nomRel.toLowerCase());
+            const isPersonNonSpouse = baseRel && !['spouse', 'husband', 'wife'].includes(baseRel.toLowerCase());
+            const effectiveNomRel = (isSame && isSpouseVariant && isPersonNonSpouse) ? baseRel : (nomRel || baseRel || 'Other');
+
             try {
               await policiesService.addNominee(createdPolicy.id, {
                 name: person.nomineeName?.trim() || person.name.trim(),
-                relationship: person.nomineeRelation || person.relationship || 'Other',
+                relationship: effectiveNomRel,
                 sharePercent: Number(person.nomineePercentage) || 100,
                 dateOfBirth: (person.nomineeDob || person.dob) ? new Date(person.nomineeDob || person.dob).toISOString() : undefined,
                 phone: (() => {
                   const digits = (cleanConnectedPhone(person.nomineeContact) || (
-                    (!person.nomineeName || person.nomineeName.trim().toLowerCase() === person.name.trim().toLowerCase()) ? cleanConnectedPhone(person.contactNo) : ''
+                    isSame ? cleanConnectedPhone(person.contactNo) : ''
                   )).replace(/\D/g, '');
                   return digits.length === 10 ? digits : undefined;
                 })(),
@@ -4923,10 +5144,15 @@ export default function Policies() {
       }
       if (createdPolicy?.id) {
         if (keepCreateOpen) {
+          const todayResetStr = format(new Date(), 'yyyy-MM-dd');
+          const nextYearEndResetStr = calculatePolicyEndDateYmd(todayResetStr, 1);
           reset({
             contactId: body.contactId,
             paymentFrequency: 'YEARLY',
             customerCategory: 'Fresh',
+            startDate: todayResetStr,
+            endDate: nextYearEndResetStr,
+            maturityDate: nextYearEndResetStr,
           } as any);
           setSelectedPlan(null);
           setSelectedPolicyType('');
@@ -5221,8 +5447,10 @@ export default function Policies() {
                   plan: 'Plan',
                   businessCategory: 'Business Cat',
                   policyType: 'Policy Type',
+                  agency: 'Agent / Agency',
                   agentName: 'Agent',
                   familySize: 'Family Size',
+                  insuredPerson: 'Insured Person',
                   city: 'City',
                   zoneTier: 'Zone Tier',
                   sumInsuredMin: 'Min SI',
@@ -5231,14 +5459,28 @@ export default function Policies() {
                   riders: 'Riders',
                   policyTenure: 'Tenure',
                   policyTerm: 'Term',
+                  ageAtEntryMin: 'Min Entry Age',
+                  ageAtEntryMax: 'Max Entry Age',
+                  ageAtLastPremiumMin: 'Min Last Prem Age',
+                  ageAtLastPremiumMax: 'Max Last Prem Age',
+                  ageAtMaturityMin: 'Min Maturity Age',
+                  ageAtMaturityMax: 'Max Maturity Age',
                   startDateFrom: 'Start From',
                   startDateTo: 'Start To',
                   endDateFrom: 'End From',
                   endDateTo: 'End To',
+                  firstInceptionFrom: 'Inception From',
+                  firstInceptionTo: 'Inception To',
                   status: 'Status',
+                  assignedTo: 'Assigned To',
                   installmentCase: 'Installment Case',
                   loanProvider: 'Loan Provider',
                   installmentFrequency: 'Frequency',
+                  noOfInstallments: 'Installments',
+                  firstInstallmentFrom: '1st Install From',
+                  firstInstallmentTo: '1st Install To',
+                  lastInstallmentFrom: 'Last Install From',
+                  lastInstallmentTo: 'Last Install To',
                   bankName: 'Bank',
                 };
                 const displayKey = labelMap[k] || k;
@@ -5291,7 +5533,7 @@ export default function Policies() {
                 {/* 1. Insurance Company Category */}
                 <div>
                   <label className="label text-[11px] font-bold text-slate-600">Company Category</label>
-                  <select className="input text-xs w-full bg-white shadow-2xs mt-1" value={tempFilters.companyCategory} onChange={e => setTempFilters({ ...tempFilters, companyCategory: e.target.value })}>
+                  <select className="input text-xs w-full bg-white shadow-2xs mt-1" value={tempFilters.companyCategory} onChange={e => updateFilterField('companyCategory', e.target.value)}>
                     <option value="">All Categories</option>
                     {companyCategoryOptions.map(opt => (
                       <option key={opt.value} value={opt.value}>{opt.label}</option>
@@ -5302,7 +5544,7 @@ export default function Policies() {
                 {/* 2. Insurance Company Name */}
                 <div>
                   <label className="label text-[11px] font-bold text-slate-600">Company Name</label>
-                  <select className="input text-xs w-full bg-white shadow-2xs mt-1" value={tempFilters.company} onChange={e => setTempFilters({ ...tempFilters, company: e.target.value })}>
+                  <select className="input text-xs w-full bg-white shadow-2xs mt-1" value={tempFilters.company} onChange={e => updateFilterField('company', e.target.value)}>
                     <option value="">All Companies</option>
                     {filterCompaniesOptions.map(comp => (
                       <option key={comp} value={comp}>{comp}</option>
@@ -5313,7 +5555,7 @@ export default function Policies() {
                 {/* 3. Insurance Plan Category */}
                 <div>
                   <label className="label text-[11px] font-bold text-slate-600">Plan Category</label>
-                  <select className="input text-xs w-full bg-white shadow-2xs mt-1" value={tempFilters.planCategory} onChange={e => setTempFilters({ ...tempFilters, planCategory: e.target.value })}>
+                  <select className="input text-xs w-full bg-white shadow-2xs mt-1" value={tempFilters.planCategory} onChange={e => updateFilterField('planCategory', e.target.value)}>
                     <option value="">All Plan Categories</option>
                     {planCategoryOptions.map(opt => (
                       <option key={opt.value} value={opt.value}>{opt.label}</option>
@@ -5324,7 +5566,7 @@ export default function Policies() {
                 {/* 4. Plan Name */}
                 <div>
                   <label className="label text-[11px] font-bold text-slate-600">Plan Name</label>
-                  <select className="input text-xs w-full bg-white shadow-2xs mt-1" value={tempFilters.plan} onChange={e => setTempFilters({ ...tempFilters, plan: e.target.value })}>
+                  <select className="input text-xs w-full bg-white shadow-2xs mt-1" value={tempFilters.plan} onChange={e => updateFilterField('plan', e.target.value)}>
                     <option value="">All Plans</option>
                     {filterPlansOptions.map((p: any) => (
                       <option key={p.id} value={p.id}>{p.name}</option>
@@ -5335,7 +5577,7 @@ export default function Policies() {
                 {/* 5. Business Category */}
                 <div>
                   <label className="label text-[11px] font-bold text-slate-600">Business / Customer Category</label>
-                  <select className="input text-xs w-full bg-white shadow-2xs mt-1" value={tempFilters.businessCategory} onChange={e => setTempFilters({ ...tempFilters, businessCategory: e.target.value })}>
+                  <select className="input text-xs w-full bg-white shadow-2xs mt-1" value={tempFilters.businessCategory} onChange={e => updateFilterField('businessCategory', e.target.value)}>
                     <option value="">All Categories</option>
                     {CUSTOMER_CATEGORY_OPTIONS.map(opt => (
                       <option key={opt.value} value={opt.value}>{opt.label}</option>
@@ -5346,7 +5588,7 @@ export default function Policies() {
                 {/* 6. Policy Type */}
                 <div>
                   <label className="label text-[11px] font-bold text-slate-600">Policy Type</label>
-                  <select className="input text-xs w-full bg-white shadow-2xs mt-1" value={tempFilters.policyType} onChange={e => setTempFilters({ ...tempFilters, policyType: e.target.value })}>
+                  <select className="input text-xs w-full bg-white shadow-2xs mt-1" value={tempFilters.policyType} onChange={e => updateFilterField('policyType', e.target.value)}>
                     <option value="">All Types</option>
                     {policyTypeOptions.map(opt => (
                       <option key={opt.value} value={opt.value}>{opt.label}</option>
@@ -5357,7 +5599,7 @@ export default function Policies() {
                 {/* 7. Agent Name / Agency */}
                 <div>
                   <label className="label text-[11px] font-bold text-slate-600">Agent Name / Agency</label>
-                  <select className="input text-xs w-full bg-white shadow-2xs mt-1" value={tempFilters.agency} onChange={e => setTempFilters({ ...tempFilters, agency: e.target.value })}>
+                  <select className="input text-xs w-full bg-white shadow-2xs mt-1" value={tempFilters.agency} onChange={e => updateFilterField('agency', e.target.value)}>
                     <option value="">All Agents</option>
                     {agencyRes?.data?.map((ag: any) => (
                       <option key={ag.id} value={ag.agentCode}>{ag.name} ({ag.agentCode || 'N/A'})</option>
@@ -5368,7 +5610,7 @@ export default function Policies() {
                 {/* 8. Family Size */}
                 <div>
                   <label className="label text-[11px] font-bold text-slate-600">Family Size</label>
-                  <select className="input text-xs w-full bg-white shadow-2xs mt-1" value={tempFilters.familySize} onChange={e => setTempFilters({ ...tempFilters, familySize: e.target.value })}>
+                  <select className="input text-xs w-full bg-white shadow-2xs mt-1" value={tempFilters.familySize} onChange={e => updateFilterField('familySize', e.target.value)}>
                     <option value="">All Sizes</option>
                     <option value="1">1 Person (Individual)</option>
                     <option value="2">2 Persons (1+1)</option>
@@ -5386,7 +5628,7 @@ export default function Policies() {
                     placeholder="Search insured person..."
                     className="input text-xs w-full bg-white shadow-2xs mt-1"
                     value={tempFilters.insuredPerson}
-                    onChange={e => setTempFilters({ ...tempFilters, insuredPerson: e.target.value })}
+                    onChange={e => updateFilterField('insuredPerson', e.target.value)}
                   />
                 </div>
 
@@ -5398,14 +5640,14 @@ export default function Policies() {
                     placeholder="e.g. Mumbai, Delhi..."
                     className="input text-xs w-full bg-white shadow-2xs mt-1"
                     value={tempFilters.city}
-                    onChange={e => setTempFilters({ ...tempFilters, city: e.target.value })}
+                    onChange={e => updateFilterField('city', e.target.value)}
                   />
                 </div>
 
                 {/* 10. Policy Zone Location Tier */}
                 <div>
                   <label className="label text-[11px] font-bold text-slate-600">Location Tier</label>
-                  <select className="input text-xs w-full bg-white shadow-2xs mt-1" value={tempFilters.zoneTier} onChange={e => setTempFilters({ ...tempFilters, zoneTier: e.target.value })}>
+                  <select className="input text-xs w-full bg-white shadow-2xs mt-1" value={tempFilters.zoneTier} onChange={e => updateFilterField('zoneTier', e.target.value)}>
                     <option value="">All Tiers</option>
                     <option value="Tier 1">Tier 1 (Metro)</option>
                     <option value="Tier 2">Tier 2</option>
@@ -5417,9 +5659,9 @@ export default function Policies() {
                 <div>
                   <label className="label text-[11px] font-bold text-slate-600">Sum Insured Range</label>
                   <div className="flex gap-2 items-center mt-1">
-                    <input type="number" placeholder="Min ₹" className="input text-xs w-full bg-white shadow-2xs" value={tempFilters.sumInsuredMin} onChange={e => setTempFilters({ ...tempFilters, sumInsuredMin: e.target.value })} />
+                    <input type="number" placeholder="Min ₹" className="input text-xs w-full bg-white shadow-2xs" value={tempFilters.sumInsuredMin} onChange={e => updateFilterField('sumInsuredMin', e.target.value)} />
                     <span className="text-gray-400 font-bold">-</span>
-                    <input type="number" placeholder="Max ₹" className="input text-xs w-full bg-white shadow-2xs" value={tempFilters.sumInsuredMax} onChange={e => setTempFilters({ ...tempFilters, sumInsuredMax: e.target.value })} />
+                    <input type="number" placeholder="Max ₹" className="input text-xs w-full bg-white shadow-2xs" value={tempFilters.sumInsuredMax} onChange={e => updateFilterField('sumInsuredMax', e.target.value)} />
                   </div>
                 </div>
 
@@ -5431,7 +5673,7 @@ export default function Policies() {
                     placeholder="e.g. ₹25,000, None..."
                     className="input text-xs w-full bg-white shadow-2xs mt-1"
                     value={tempFilters.deductible}
-                    onChange={e => setTempFilters({ ...tempFilters, deductible: e.target.value })}
+                    onChange={e => updateFilterField('deductible', e.target.value)}
                   />
                 </div>
 
@@ -5443,7 +5685,7 @@ export default function Policies() {
                     placeholder="e.g. Critical Illness, NCB Protect..."
                     className="input text-xs w-full bg-white shadow-2xs mt-1"
                     value={tempFilters.riders}
-                    onChange={e => setTempFilters({ ...tempFilters, riders: e.target.value })}
+                    onChange={e => updateFilterField('riders', e.target.value)}
                   />
                 </div>
 
@@ -5458,7 +5700,7 @@ export default function Policies() {
                       placeholder="Type tenure (1-99)..."
                       className="input text-xs w-full bg-white shadow-2xs pr-10"
                       value={tempFilters.policyTenure}
-                      onChange={e => setTempFilters({ ...tempFilters, policyTenure: e.target.value })}
+                      onChange={e => updateFilterField('policyTenure', e.target.value)}
                     />
                     <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs font-black text-slate-400 pointer-events-none">
                       Yr
@@ -5474,7 +5716,7 @@ export default function Policies() {
                     placeholder="Coverage Period in Years..."
                     className="input text-xs w-full bg-white shadow-2xs mt-1"
                     value={tempFilters.policyTerm}
-                    onChange={e => setTempFilters({ ...tempFilters, policyTerm: e.target.value })}
+                    onChange={e => updateFilterField('policyTerm', e.target.value)}
                   />
                 </div>
 
@@ -5482,9 +5724,9 @@ export default function Policies() {
                 <div>
                   <label className="label text-[11px] font-bold text-slate-600">Age at Entry</label>
                   <div className="flex gap-2 items-center mt-1">
-                    <input type="number" placeholder="Min" className="input text-xs w-full bg-white shadow-2xs" value={tempFilters.ageAtEntryMin} onChange={e => setTempFilters({ ...tempFilters, ageAtEntryMin: e.target.value })} />
+                    <input type="number" placeholder="Min" className="input text-xs w-full bg-white shadow-2xs" value={tempFilters.ageAtEntryMin} onChange={e => updateFilterField('ageAtEntryMin', e.target.value)} />
                     <span className="text-gray-400 font-bold">-</span>
-                    <input type="number" placeholder="Max" className="input text-xs w-full bg-white shadow-2xs" value={tempFilters.ageAtEntryMax} onChange={e => setTempFilters({ ...tempFilters, ageAtEntryMax: e.target.value })} />
+                    <input type="number" placeholder="Max" className="input text-xs w-full bg-white shadow-2xs" value={tempFilters.ageAtEntryMax} onChange={e => updateFilterField('ageAtEntryMax', e.target.value)} />
                   </div>
                 </div>
 
@@ -5492,9 +5734,9 @@ export default function Policies() {
                 <div>
                   <label className="label text-[11px] font-bold text-slate-600">Age at Last Premium</label>
                   <div className="flex gap-2 items-center mt-1">
-                    <input type="number" placeholder="Min" className="input text-xs w-full bg-white shadow-2xs" value={tempFilters.ageAtLastPremiumMin} onChange={e => setTempFilters({ ...tempFilters, ageAtLastPremiumMin: e.target.value })} />
+                    <input type="number" placeholder="Min" className="input text-xs w-full bg-white shadow-2xs" value={tempFilters.ageAtLastPremiumMin} onChange={e => updateFilterField('ageAtLastPremiumMin', e.target.value)} />
                     <span className="text-gray-400 font-bold">-</span>
-                    <input type="number" placeholder="Max" className="input text-xs w-full bg-white shadow-2xs" value={tempFilters.ageAtLastPremiumMax} onChange={e => setTempFilters({ ...tempFilters, ageAtLastPremiumMax: e.target.value })} />
+                    <input type="number" placeholder="Max" className="input text-xs w-full bg-white shadow-2xs" value={tempFilters.ageAtLastPremiumMax} onChange={e => updateFilterField('ageAtLastPremiumMax', e.target.value)} />
                   </div>
                 </div>
 
@@ -5502,9 +5744,9 @@ export default function Policies() {
                 <div>
                   <label className="label text-[11px] font-bold text-slate-600">Age at Maturity</label>
                   <div className="flex gap-2 items-center mt-1">
-                    <input type="number" placeholder="Min" className="input text-xs w-full bg-white shadow-2xs" value={tempFilters.ageAtMaturityMin} onChange={e => setTempFilters({ ...tempFilters, ageAtMaturityMin: e.target.value })} />
+                    <input type="number" placeholder="Min" className="input text-xs w-full bg-white shadow-2xs" value={tempFilters.ageAtMaturityMin} onChange={e => updateFilterField('ageAtMaturityMin', e.target.value)} />
                     <span className="text-gray-400 font-bold">-</span>
-                    <input type="number" placeholder="Max" className="input text-xs w-full bg-white shadow-2xs" value={tempFilters.ageAtMaturityMax} onChange={e => setTempFilters({ ...tempFilters, ageAtMaturityMax: e.target.value })} />
+                    <input type="number" placeholder="Max" className="input text-xs w-full bg-white shadow-2xs" value={tempFilters.ageAtMaturityMax} onChange={e => updateFilterField('ageAtMaturityMax', e.target.value)} />
                   </div>
                 </div>
 
@@ -5512,9 +5754,9 @@ export default function Policies() {
                 <div>
                   <label className="label text-[11px] font-bold text-slate-600">Policy Start Date</label>
                   <div className="flex gap-2 items-center mt-1">
-                    <DatePicker className="input text-xs w-full shadow-2xs" value={tempFilters.startDateFrom} onDateChange={val => setTempFilters({ ...tempFilters, startDateFrom: val })} title="From" />
+                    <DatePicker className="input text-xs w-full shadow-2xs" value={tempFilters.startDateFrom} onDateChange={val => updateFilterField('startDateFrom', val)} title="From" />
                     <span className="text-gray-400 font-bold">-</span>
-                    <DatePicker className="input text-xs w-full shadow-2xs" value={tempFilters.startDateTo} onDateChange={val => setTempFilters({ ...tempFilters, startDateTo: val })} title="To" />
+                    <DatePicker className="input text-xs w-full shadow-2xs" value={tempFilters.startDateTo} onDateChange={val => updateFilterField('startDateTo', val)} title="To" />
                   </div>
                 </div>
 
@@ -5522,9 +5764,9 @@ export default function Policies() {
                 <div>
                   <label className="label text-[11px] font-bold text-slate-600">Policy End Date</label>
                   <div className="flex gap-2 items-center mt-1">
-                    <DatePicker className="input text-xs w-full shadow-2xs" value={tempFilters.endDateFrom} onDateChange={val => setTempFilters({ ...tempFilters, endDateFrom: val })} title="From" />
+                    <DatePicker className="input text-xs w-full shadow-2xs" value={tempFilters.endDateFrom} onDateChange={val => updateFilterField('endDateFrom', val)} title="From" />
                     <span className="text-gray-400 font-bold">-</span>
-                    <DatePicker className="input text-xs w-full shadow-2xs" value={tempFilters.endDateTo} onDateChange={val => setTempFilters({ ...tempFilters, endDateTo: val })} title="To" />
+                    <DatePicker className="input text-xs w-full shadow-2xs" value={tempFilters.endDateTo} onDateChange={val => updateFilterField('endDateTo', val)} title="To" />
                   </div>
                 </div>
 
@@ -5532,16 +5774,16 @@ export default function Policies() {
                 <div>
                   <label className="label text-[11px] font-bold text-slate-600">Policy 1st Inception Date</label>
                   <div className="flex gap-2 items-center mt-1">
-                    <DatePicker className="input text-xs w-full shadow-2xs" value={tempFilters.firstInceptionFrom} onDateChange={val => setTempFilters({ ...tempFilters, firstInceptionFrom: val })} title="From" />
+                    <DatePicker className="input text-xs w-full shadow-2xs" value={tempFilters.firstInceptionFrom} onDateChange={val => updateFilterField('firstInceptionFrom', val)} title="From" />
                     <span className="text-gray-400 font-bold">-</span>
-                    <DatePicker className="input text-xs w-full shadow-2xs" value={tempFilters.firstInceptionTo} onDateChange={val => setTempFilters({ ...tempFilters, firstInceptionTo: val })} title="To" />
+                    <DatePicker className="input text-xs w-full shadow-2xs" value={tempFilters.firstInceptionTo} onDateChange={val => updateFilterField('firstInceptionTo', val)} title="To" />
                   </div>
                 </div>
 
                 {/* 22. Policy Status */}
                 <div>
                   <label className="label text-[11px] font-bold text-slate-600">Policy Status</label>
-                  <select className="input text-xs w-full bg-white shadow-2xs mt-1" value={tempFilters.status} onChange={e => setTempFilters({ ...tempFilters, status: e.target.value })}>
+                  <select className="input text-xs w-full bg-white shadow-2xs mt-1" value={tempFilters.status} onChange={e => updateFilterField('status', e.target.value)}>
                     <option value="">All Statuses</option>
                     <option value="INFORCE">Inforce</option>
                     <option value="RENEWAL_DUE">Renewal Due</option>
@@ -5555,7 +5797,7 @@ export default function Policies() {
                 {/* 23. Assigned To */}
                 <div>
                   <label className="label text-[11px] font-bold text-slate-600">Assigned To</label>
-                  <select className="input text-xs w-full bg-white shadow-2xs mt-1" value={tempFilters.assignedTo} onChange={e => setTempFilters({ ...tempFilters, assignedTo: e.target.value })}>
+                  <select className="input text-xs w-full bg-white shadow-2xs mt-1" value={tempFilters.assignedTo} onChange={e => updateFilterField('assignedTo', e.target.value)}>
                     <option value="">All Assignees</option>
                     {employeeResults?.data?.map((emp: any) => (
                       <option key={emp.id} value={emp.userId}>
@@ -5568,7 +5810,7 @@ export default function Policies() {
                 {/* 24. Installment Case? */}
                 <div>
                   <label className="label text-[11px] font-bold text-slate-600">Installment Case?</label>
-                  <select className="input text-xs w-full bg-white shadow-2xs mt-1" value={tempFilters.installmentCase} onChange={e => setTempFilters({ ...tempFilters, installmentCase: e.target.value })}>
+                  <select className="input text-xs w-full bg-white shadow-2xs mt-1" value={tempFilters.installmentCase} onChange={e => updateFilterField('installmentCase', e.target.value)}>
                     <option value="">All Cases</option>
                     <option value="YES">Yes (EMI / Installment)</option>
                     <option value="NO">No (Single Payment)</option>
@@ -5583,14 +5825,14 @@ export default function Policies() {
                     placeholder="e.g. Bajaj Finance, HDFC..."
                     className="input text-xs w-full bg-white shadow-2xs mt-1"
                     value={tempFilters.loanProvider}
-                    onChange={e => setTempFilters({ ...tempFilters, loanProvider: e.target.value })}
+                    onChange={e => updateFilterField('loanProvider', e.target.value)}
                   />
                 </div>
 
                 {/* 26. Installment Frequency */}
                 <div>
                   <label className="label text-[11px] font-bold text-slate-600">Installment Frequency</label>
-                  <select className="input text-xs w-full bg-white shadow-2xs mt-1" value={tempFilters.installmentFrequency} onChange={e => setTempFilters({ ...tempFilters, installmentFrequency: e.target.value })}>
+                  <select className="input text-xs w-full bg-white shadow-2xs mt-1" value={tempFilters.installmentFrequency} onChange={e => updateFilterField('installmentFrequency', e.target.value)}>
                     <option value="">All Frequencies</option>
                     <option value="MONTHLY">Monthly</option>
                     <option value="QUARTERLY">Quarterly</option>
@@ -5608,7 +5850,7 @@ export default function Policies() {
                     placeholder="e.g. 12, 4, 2..."
                     className="input text-xs w-full bg-white shadow-2xs mt-1"
                     value={tempFilters.noOfInstallments}
-                    onChange={e => setTempFilters({ ...tempFilters, noOfInstallments: e.target.value })}
+                    onChange={e => updateFilterField('noOfInstallments', e.target.value)}
                   />
                 </div>
 
@@ -5616,9 +5858,9 @@ export default function Policies() {
                 <div>
                   <label className="label text-[11px] font-bold text-slate-600">1st Installment Date</label>
                   <div className="flex gap-2 items-center mt-1">
-                    <DatePicker className="input text-xs w-full shadow-2xs" value={tempFilters.firstInstallmentFrom} onDateChange={val => setTempFilters({ ...tempFilters, firstInstallmentFrom: val })} title="From" />
+                    <DatePicker className="input text-xs w-full shadow-2xs" value={tempFilters.firstInstallmentFrom} onDateChange={val => updateFilterField('firstInstallmentFrom', val)} title="From" />
                     <span className="text-gray-400 font-bold">-</span>
-                    <DatePicker className="input text-xs w-full shadow-2xs" value={tempFilters.firstInstallmentTo} onDateChange={val => setTempFilters({ ...tempFilters, firstInstallmentTo: val })} title="To" />
+                    <DatePicker className="input text-xs w-full shadow-2xs" value={tempFilters.firstInstallmentTo} onDateChange={val => updateFilterField('firstInstallmentTo', val)} title="To" />
                   </div>
                 </div>
 
@@ -5626,9 +5868,9 @@ export default function Policies() {
                 <div>
                   <label className="label text-[11px] font-bold text-slate-600">Last Installment Date</label>
                   <div className="flex gap-2 items-center mt-1">
-                    <DatePicker className="input text-xs w-full shadow-2xs" value={tempFilters.lastInstallmentFrom} onDateChange={val => setTempFilters({ ...tempFilters, lastInstallmentFrom: val })} title="From" />
+                    <DatePicker className="input text-xs w-full shadow-2xs" value={tempFilters.lastInstallmentFrom} onDateChange={val => updateFilterField('lastInstallmentFrom', val)} title="From" />
                     <span className="text-gray-400 font-bold">-</span>
-                    <DatePicker className="input text-xs w-full shadow-2xs" value={tempFilters.lastInstallmentTo} onDateChange={val => setTempFilters({ ...tempFilters, lastInstallmentTo: val })} title="To" />
+                    <DatePicker className="input text-xs w-full shadow-2xs" value={tempFilters.lastInstallmentTo} onDateChange={val => updateFilterField('lastInstallmentTo', val)} title="To" />
                   </div>
                 </div>
 
@@ -5640,7 +5882,7 @@ export default function Policies() {
                     placeholder="e.g. ICICI, HDFC, SBI..."
                     className="input text-xs w-full bg-white shadow-2xs mt-1"
                     value={tempFilters.bankName}
-                    onChange={e => setTempFilters({ ...tempFilters, bankName: e.target.value })}
+                    onChange={e => updateFilterField('bankName', e.target.value)}
                   />
                 </div>
 
@@ -6660,7 +6902,13 @@ export default function Policies() {
                                 }
                                 const val = parseInt(valStr, 10);
                                 if (!isNaN(val)) {
-                                  setDurationYears(Math.min(99, Math.max(1, val)));
+                                  const clamped = Math.min(99, Math.max(1, val));
+                                  setDurationYears(clamped);
+                                  const nextEnd = calculatePolicyEndDateYmd(watchStartDate, clamped);
+                                  if (nextEnd) {
+                                    setValue('endDate', nextEnd, { shouldValidate: true, shouldDirty: true });
+                                    setValue('maturityDate', nextEnd, { shouldValidate: true, shouldDirty: true });
+                                  }
                                 }
                               }}
                               className="input w-full h-10 text-xs rounded-xl bg-white border border-slate-200 focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 pr-10 font-bold text-slate-800"
@@ -6679,8 +6927,15 @@ export default function Policies() {
                           <DatePicker
                             value={watchStartDate}
                             onDateChange={val => {
-                              setValue('startDate', val, { shouldValidate: true, shouldDirty: true });
-                              recalculateLastInstallment({ baseDate: val });
+                              if (val !== watchStartDate) {
+                                setValue('startDate', val, { shouldValidate: true, shouldDirty: true });
+                                recalculateLastInstallment({ baseDate: val });
+                                const nextEnd = calculatePolicyEndDateYmd(val, Number(durationYears) || 1);
+                                if (nextEnd) {
+                                  setValue('endDate', nextEnd, { shouldValidate: true, shouldDirty: true });
+                                  setValue('maturityDate', nextEnd, { shouldValidate: true, shouldDirty: true });
+                                }
+                              }
                             }}
                             className="input w-full h-10 text-xs rounded-xl bg-white border border-slate-200"
                             placeholder="DD/MM/YYYY"
@@ -6831,13 +7086,7 @@ export default function Policies() {
                                     recalculateLastInstallment({ freq: val });
                                   }
                                 }}
-                                options={[
-                                  { value: 'YEARLY', label: 'Yearly' },
-                                  { value: 'HALF_YEARLY', label: 'Half Yearly' },
-                                  { value: 'QUARTERLY', label: 'Quarterly' },
-                                  { value: 'MONTHLY', label: 'Monthly' },
-                                  { value: 'SINGLE', label: 'One Time' },
-                                ]}
+                                options={paymentFrequencyOptions}
                               />
                             </div>
                           )}
@@ -7508,29 +7757,7 @@ export default function Policies() {
                                 value={person.relationship}
                                 onChange={val => updateConnectedPerson(person.id, { relationship: val })}
                                 placeholder="Select Relationship"
-                                options={[
-                                  { value: 'Spouse', label: 'Spouse' },
-                                  { value: 'Husband', label: 'Husband' },
-                                  { value: 'Wife', label: 'Wife' },
-                                  { value: 'Son', label: 'Son' },
-                                  { value: 'Daughter', label: 'Daughter' },
-                                  { value: 'Father', label: 'Father' },
-                                  { value: 'Mother', label: 'Mother' },
-                                  { value: 'Brother', label: 'Brother' },
-                                  { value: 'Sister', label: 'Sister' },
-                                  { value: 'Uncle', label: 'Uncle' },
-                                  { value: 'Aunt / Unty', label: 'Aunt / Unty' },
-                                  { value: 'Nephew', label: 'Nephew' },
-                                  { value: 'Niece', label: 'Niece' },
-                                  { value: 'Child', label: 'Child' },
-                                  { value: 'Grandfather', label: 'Grandfather' },
-                                  { value: 'Grandmother', label: 'Grandmother' },
-                                  { value: 'Grandson', label: 'Grandson' },
-                                  { value: 'Granddaughter', label: 'Granddaughter' },
-                                  { value: 'In-Law', label: 'In-Law' },
-                                  { value: 'Dependent', label: 'Dependent' },
-                                  { value: 'Other', label: 'Other' },
-                                ]}
+                                options={relationshipOptions}
                               />
                             </div>
 
@@ -7568,11 +7795,7 @@ export default function Policies() {
                                 value={person.gender}
                                 onChange={val => updateConnectedPerson(person.id, { gender: val })}
                                 placeholder="Select Gender"
-                                options={[
-                                  { value: 'MALE', label: 'Male' },
-                                  { value: 'FEMALE', label: 'Female' },
-                                  { value: 'OTHER', label: 'Other' },
-                                ]}
+                                options={connectedGenderOptions}
                               />
                             </div>
                           </div>
@@ -7595,15 +7818,20 @@ export default function Policies() {
                                 checked={person.isNominee}
                                 onChange={e => {
                                   const isNom = e.target.checked;
+                                  const isSamePerson = !person.nomineeName || person.nomineeName.trim().toLowerCase() === person.name.trim().toLowerCase();
+                                  const existingNomRel = (person.nomineeRelation || '').trim();
+                                  const baseRel = (person.relationship || '').trim();
+                                  const isSpouseVariant = ['spouse', 'husband', 'wife'].includes(existingNomRel.toLowerCase());
+                                  const isPersonNonSpouse = baseRel && !['spouse', 'husband', 'wife'].includes(baseRel.toLowerCase());
+                                  const relToSet = (!existingNomRel || (isSamePerson && isSpouseVariant && isPersonNonSpouse)) ? baseRel : existingNomRel;
+
                                   updateConnectedPerson(person.id, {
                                     isNominee: isNom,
                                     ...(isNom ? {
                                       nomineeName: person.nomineeName || person.name,
-                                      nomineeRelation: person.nomineeRelation || person.relationship,
+                                      nomineeRelation: relToSet,
                                       nomineeContact: cleanConnectedPhone(person.nomineeContact) || (
-                                        (!person.nomineeName || person.nomineeName.trim().toLowerCase() === person.name.trim().toLowerCase())
-                                          ? cleanConnectedPhone(person.contactNo)
-                                          : ''
+                                        isSamePerson ? cleanConnectedPhone(person.contactNo) : ''
                                       ),
                                       nomineeDob: person.nomineeDob || person.dob,
                                     } : {})
@@ -7637,7 +7865,17 @@ export default function Policies() {
                                   <label className="label text-[10px] font-extrabold text-purple-700 uppercase tracking-wider block mb-1">Relationship</label>
                                   <input
                                     type="text"
-                                    value={person.nomineeRelation || person.relationship}
+                                    value={(() => {
+                                      const isSame = !person.nomineeName || person.nomineeName.trim().toLowerCase() === person.name.trim().toLowerCase();
+                                      const nomRel = (person.nomineeRelation || '').trim();
+                                      const baseRel = (person.relationship || '').trim();
+                                      if (isSame) {
+                                        const isSpouseVariant = ['spouse', 'husband', 'wife'].includes(nomRel.toLowerCase());
+                                        const isPersonNonSpouse = baseRel && !['spouse', 'husband', 'wife'].includes(baseRel.toLowerCase());
+                                        if (isSpouseVariant && isPersonNonSpouse) return baseRel;
+                                      }
+                                      return nomRel || baseRel;
+                                    })()}
                                     onChange={e => updateConnectedPerson(person.id, { nomineeRelation: e.target.value })}
                                     className="input w-full h-9 text-xs rounded-xl bg-white border border-purple-200"
                                     placeholder="e.g. Wife / Son"

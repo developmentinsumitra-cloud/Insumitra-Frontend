@@ -431,10 +431,20 @@ const LEAD_STATUS_OPTIONS = [
 ];
 
 const normalizeLeadStatus = (status?: string) => {
-  if (!status) return 'INTERESTED';
+  if (!status?.trim()) return 'INTERESTED';
+  const normalized = status.trim().toUpperCase().replace(/[\s-]+/g, '_');
   return LEAD_STATUS_OPTIONS.find(option =>
-    option.value === status || option.label.toLowerCase() === status.toLowerCase()
-  )?.value ?? status;
+    option.value === normalized ||
+    option.label.toUpperCase().replace(/[\s-]+/g, '_') === normalized
+  )?.value ?? status.trim();
+};
+
+const LEAD_STATUS_BADGE_STYLES: Record<string, string> = {
+  NOT_INTERESTED: 'text-slate-600 bg-slate-50 border-slate-200',
+  LEAD_LOST: 'text-rose-700 bg-rose-50 border-rose-200',
+  INTERESTED: 'text-blue-700 bg-blue-50 border-blue-200',
+  HOT: 'text-red-600 bg-red-50 border-red-200',
+  VERY_HOT: 'text-purple-700 bg-purple-50 border-purple-200',
 };
 
 const MEDICAL_CONDITIONS_LIST = [
@@ -710,19 +720,79 @@ function ContactSearchSelect({
 // ── Main Component ────────────────────────────────────────────────────────────
 export default function Leads() {
   const { dropdownMenus, getOptions } = useMasterDropdowns();
-  const leadStatusOptions = useMemo(() => getOptions('Lead', 'Lead Status', [
-    { value: 'NOT_INTERESTED', label: 'Not Interested' },
-    { value: 'LEAD_LOST', label: 'Lead Lost' },
-    { value: 'INTERESTED', label: 'Interested' },
-    { value: 'HOT', label: 'Hot' },
-    { value: 'VERY_HOT', label: 'Very Hot' },
-  ]), [getOptions, dropdownMenus]);
+  const leadStatusOptions = useMemo(() => {
+    const raw = getOptions('Lead', 'Lead Status', [
+      { value: 'NOT_INTERESTED', label: 'Not Interested' },
+      { value: 'LEAD_LOST', label: 'Lead Lost' },
+      { value: 'INTERESTED', label: 'Interested' },
+      { value: 'HOT', label: 'Hot' },
+      { value: 'VERY_HOT', label: 'Very Hot' },
+    ]);
+    return raw.map(opt => {
+      const v = typeof opt === 'string' ? opt : opt.value;
+      const l = typeof opt === 'string' ? opt : opt.label;
+      const u = v.trim().toUpperCase().replace(/\s+/g, '_');
+      if (u === 'NOT_INTERESTED') return { value: 'NOT_INTERESTED', label: l === v && u === v ? 'Not Interested' : l };
+      if (u === 'LEAD_LOST') return { value: 'LEAD_LOST', label: l === v && u === v ? 'Lead Lost' : l };
+      if (u === 'INTERESTED') return { value: 'INTERESTED', label: l === v && u === v ? 'Interested' : l };
+      if (u === 'HOT') return { value: 'HOT', label: l === v && u === v ? 'Hot' : l };
+      if (u === 'VERY_HOT') return { value: 'VERY_HOT', label: l === v && u === v ? 'Very Hot' : l };
+      return { value: v, label: l };
+    });
+  }, [getOptions, dropdownMenus]);
   const leadSourceOptions = useMemo(() => getOptions('Lead', 'Lead Source', [
     'Social Media', 'Our Customer Self', 'Refered by our customer', 'Walkin', 'BNI',
   ]), [getOptions, dropdownMenus]);
-  const leadTypeOptions = useMemo(() => getOptions('Lead', 'Lead Type', [
-    'Fresh', 'Renewal', 'Porting', 'Renewal/Porting',
-  ]), [getOptions, dropdownMenus]);
+  const leadTypeOptions = useMemo(() => {
+    const raw = getOptions('Lead', 'Lead Type', [
+      'Fresh', 'Renewal', 'Porting', 'Renewal/Porting',
+    ]);
+    return raw.map(opt => {
+      const v = typeof opt === 'string' ? opt : opt.value;
+      const l = typeof opt === 'string' ? opt : opt.label;
+      const u = v.trim().toUpperCase();
+      if (u === 'FRESH' || u === 'RENEWAL' || u === 'PORTING') return { value: u, label: l };
+      return { value: v, label: l };
+    });
+  }, [getOptions, dropdownMenus]);
+  const educationOptions = useMemo(
+    () => getOptions('Contact', 'Education', EDUCATION_OPTIONS).map(o => typeof o === 'string' ? o : o.value),
+    [getOptions, dropdownMenus]
+  );
+  const occupationTypeOptions = useMemo(
+    () => getOptions('Contact', 'Occupation', OCCUPATION_TYPE_OPTIONS).map(o => typeof o === 'string' ? o : o.value),
+    [getOptions, dropdownMenus]
+  );
+  const genderOptions = useMemo(() => {
+    const raw = getOptions('Contact', 'Gender', ['Male', 'Female', 'Other']);
+    return raw.map(opt => {
+      const v = typeof opt === 'string' ? opt : opt.value;
+      const l = typeof opt === 'string' ? opt : opt.label;
+      const u = v.trim().toUpperCase();
+      if (u === 'MALE' || u === 'FEMALE' || u === 'OTHER') return { value: u, label: l };
+      return { value: v, label: l };
+    });
+  }, [getOptions, dropdownMenus]);
+  const maritalStatusOptions = useMemo(() => {
+    const raw = getOptions('Contact', 'Marital Status', ['Single', 'Married', 'Divorced', 'Widowed']);
+    return raw.map(opt => {
+      const v = typeof opt === 'string' ? opt : opt.value;
+      const l = typeof opt === 'string' ? opt : opt.label;
+      const u = v.trim().toUpperCase();
+      if (['SINGLE', 'MARRIED', 'DIVORCED', 'WIDOWED'].includes(u)) return { value: u, label: l };
+      return { value: v, label: l };
+    });
+  }, [getOptions, dropdownMenus]);
+  const leadStateOptions = useMemo(() => {
+    const defaults = ['Maharashtra', 'Delhi', 'Karnataka', 'Gujarat'];
+    const configured = getOptions('Hospital / Agent', 'States', []).map(o => typeof o === 'string' ? o : o.value);
+    return [...new Set([...defaults, ...configured])];
+  }, [getOptions, dropdownMenus]);
+  const leadDistrictOptions = useMemo(() => {
+    const defaults = ['Pune', 'Mumbai', 'Bangalore', 'Ahmedabad'];
+    const configured = getOptions('Contact', 'District', []).map(o => typeof o === 'string' ? o : o.value);
+    return [...new Set([...defaults, ...configured])];
+  }, [getOptions, dropdownMenus]);
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
 
@@ -1846,13 +1916,10 @@ export default function Leads() {
   const isOwner = user?.role === 'OWNER';
   const isAdminOrSuperadmin = user?.role === 'OWNER' || user?.role === 'SUPERADMIN' || user?.role === 'ADMIN';
 
-  const LEAD_SOURCES = useMemo(() => [
-    'Social Media',
-    'Our Customer Self',
-    'Refered by our customer',
-    'Walkin',
-    'BNI'
-  ], []);
+  const LEAD_SOURCES = useMemo(
+    () => leadSourceOptions.map(o => typeof o === 'string' ? o : o.value),
+    [leadSourceOptions]
+  );
 
 
 
@@ -1996,9 +2063,9 @@ export default function Leads() {
       if (filterStages.length > 0 && !filterStages.includes(lead.stage ?? '')) return false;
 
       const extra = parseLeadNotes(lead.notes);
-      const curStatus = extra.leadStatus || lead.leadStatus || lead.status || 'INTERESTED';
+      const curStatus = normalizeLeadStatus(extra.leadStatus || lead.leadStatus || lead.status);
       if (filterStatuses.length > 0) {
-        if (!filterStatuses.includes(curStatus)) return false;
+        if (!filterStatuses.some(status => normalizeLeadStatus(status) === curStatus)) return false;
       } else {
         // Exclude Lost and Not Interested leads by default
         if (curStatus === 'LEAD_LOST' || curStatus === 'NOT_INTERESTED' || lead.stage === 'LOST') {
@@ -2070,16 +2137,11 @@ export default function Leads() {
         const hasHot = selectedQuickFilters.includes('HOT');
         const hasVeryHot = selectedQuickFilters.includes('VERY_HOT');
         if (hasHot || hasVeryHot) {
-          let matchesHotness = false;
-          if (hasHot) {
-            const isHotStatus = extra.leadStatus === 'HOT';
-            const isHotDerived = deriveHotness(lead) === 'HOT';
-            if (isHotStatus || isHotDerived) matchesHotness = true;
-          }
-          if (hasVeryHot) {
-            if (extra.leadStatus === 'VERY_HOT') matchesHotness = true;
-          }
-          if (!matchesHotness) return false;
+          const leadStatus = normalizeLeadStatus(extra.leadStatus || lead.leadStatus || lead.status);
+          const matchesSelectedHotStatus =
+            (hasHot && leadStatus === 'HOT') ||
+            (hasVeryHot && leadStatus === 'VERY_HOT');
+          if (!matchesSelectedHotStatus) return false;
         }
 
         // Product group
@@ -3078,7 +3140,7 @@ export default function Leads() {
           descriptionDetails: extra.descriptionDetails || '',
           initialStage: leadStage,
           leadStage,
-          leadStatus: extra.leadStatus || 'INTERESTED',
+          leadStatus: normalizeLeadStatus(extra.leadStatus || lead.leadStatus || lead.status),
           dependencyType: extra.dependencyType || 'SELF',
           dependentDetails: extra.dependentDetails || '',
           leadType: extra.leadType || 'FRESH',
@@ -3111,7 +3173,7 @@ export default function Leads() {
           descriptionDetails: extra.descriptionDetails || '',
           initialStage: leadStage,
           leadStage,
-          leadStatus: extra.leadStatus || card.status || 'INTERESTED',
+          leadStatus: normalizeLeadStatus(extra.leadStatus || card.leadStatus || card.status),
           dependencyType: extra.dependencyType || 'SELF',
           dependentDetails: extra.dependentDetails || '',
           leadType: extra.leadType || card.type || 'FRESH',
@@ -3313,7 +3375,7 @@ export default function Leads() {
             descriptionDetails: extra.descriptionDetails || '',
             initialStage: leadStage,
             leadStage,
-            leadStatus: extra.leadStatus,
+            leadStatus: normalizeLeadStatus(extra.leadStatus || lead.leadStatus || lead.status),
             dependencyType: extra.dependencyType || 'SELF',
             dependentDetails: extra.dependentDetails || '',
             leadType: extra.leadType,
@@ -3783,7 +3845,7 @@ export default function Leads() {
               </button>
               {statusFilterOpen && (
                 <div className="absolute z-50 mt-1 w-full bg-white border border-gray-200 rounded-xl shadow-lg p-2 space-y-1 max-h-48 overflow-y-auto">
-                  {LEAD_STATUS_OPTIONS.map(opt => (
+                  {leadStatusOptions.map(opt => (
                     <label key={opt.value} className="flex flex-wrap items-center gap-2 px-2 py-1.5 rounded hover:bg-gray-50 text-xs text-gray-700 cursor-pointer">
                       <input type="checkbox" checked={filterStatuses.includes(opt.value)}
                         onChange={() => setFilterStatuses(prev => prev.includes(opt.value) ? prev.filter(v => v !== opt.value) : [...prev, opt.value])}
@@ -4484,7 +4546,7 @@ export default function Leads() {
                                 value={card.leadStatus}
                                 onChange={e => updateProductInterest(card.id, 'leadStatus', e.target.value)}
                               >
-                                {LEAD_STATUS_OPTIONS.map(option => (
+                                {leadStatusOptions.map(option => (
                                   <option key={option.value} value={option.value}>{option.label}</option>
                                 ))}
                               </select>
@@ -4509,9 +4571,9 @@ export default function Leads() {
                                 value={card.leadType}
                                 onChange={e => updateProductInterest(card.id, 'leadType', e.target.value)}
                               >
-                                <option value="FRESH">Fresh</option>
-                                <option value="RENEWAL">Renewal</option>
-                                <option value="PORTING">Porting</option>
+                                {leadTypeOptions.map(option => (
+                                  <option key={option.value} value={option.value}>{option.label}</option>
+                                ))}
                               </select>
                             </div>
                           </div>
@@ -4813,13 +4875,13 @@ export default function Leads() {
                         <label className="label text-[10px] font-extrabold text-slate-500 uppercase tracking-wider block mb-1">Gender</label>
                         <select
                           className="input w-full focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 rounded-xl transition-all"
-                          value={['MALE', 'FEMALE', ''].includes(personalFields.gender) ? personalFields.gender : 'OTHER'}
+                          value={genderOptions.some(o => o.value === personalFields.gender) || !personalFields.gender ? personalFields.gender : 'OTHER'}
                           onChange={e => setPersonalFields(p => ({ ...p, gender: e.target.value }))}
                         >
                           <option value="">Select Gender</option>
-                          <option value="MALE">Male</option>
-                          <option value="FEMALE">Female</option>
-                          <option value="OTHER">Other</option>
+                          {genderOptions.map(opt => (
+                            <option key={opt.value} value={opt.value}>{opt.label}</option>
+                          ))}
                         </select>
                       </div>
                       <div>
@@ -4830,10 +4892,9 @@ export default function Leads() {
                           onChange={e => setPersonalFields(p => ({ ...p, maritalStatus: e.target.value }))}
                         >
                           <option value="">Select Status</option>
-                          <option value="SINGLE">Single</option>
-                          <option value="MARRIED">Married</option>
-                          <option value="DIVORCED">Divorced</option>
-                          <option value="WIDOWED">Widowed</option>
+                          {maritalStatusOptions.map(opt => (
+                            <option key={opt.value} value={opt.value}>{opt.label}</option>
+                          ))}
                         </select>
                       </div>
                       {personalFields.maritalStatus === 'MARRIED' && (
@@ -5039,7 +5100,7 @@ export default function Leads() {
                           className="input w-full focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 rounded-xl transition-all"
                           placeholder="Select or enter Education"
                           value={personalFields.education || ''}
-                          options={EDUCATION_OPTIONS}
+                          options={educationOptions}
                           onChange={val => setPersonalFields(p => ({ ...p, education: val }))}
                         />
                       </div>
@@ -5064,7 +5125,7 @@ export default function Leads() {
                           className="input w-full focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 rounded-xl transition-all"
                           placeholder="Select or enter Occupation Type"
                           value={personalFields.occupationType || ''}
-                          options={OCCUPATION_TYPE_OPTIONS}
+                          options={occupationTypeOptions}
                           onChange={val => setPersonalFields(p => ({ ...p, occupationType: val }))}
                         />
                       </div>
@@ -5099,10 +5160,9 @@ export default function Leads() {
                           onChange={e => setPersonalFields(p => ({ ...p, state: e.target.value }))}
                         >
                           <option value="">Select State</option>
-                          <option value="Maharashtra">Maharashtra</option>
-                          <option value="Delhi">Delhi</option>
-                          <option value="Karnataka">Karnataka</option>
-                          <option value="Gujarat">Gujarat</option>
+                          {leadStateOptions.map(st => (
+                            <option key={st} value={st}>{st}</option>
+                          ))}
                         </select>
                       </div>
                       <div>
@@ -5113,10 +5173,9 @@ export default function Leads() {
                           onChange={e => setPersonalFields(p => ({ ...p, district: e.target.value }))}
                         >
                           <option value="">Select District</option>
-                          <option value="Pune">Pune</option>
-                          <option value="Mumbai">Mumbai</option>
-                          <option value="Bangalore">Bangalore</option>
-                          <option value="Ahmedabad">Ahmedabad</option>
+                          {leadDistrictOptions.map(dist => (
+                            <option key={dist} value={dist}>{dist}</option>
+                          ))}
                         </select>
                       </div>
                       <div>
@@ -6938,8 +6997,13 @@ function KanbanCard({ card, onEdit, onDelete, onOpen, onCall, onWhatsApp, onView
     ? `${card.assignedEmployee.employeeProfile.firstName} ${card.assignedEmployee.employeeProfile.lastName}`
     : card.assignedEmployee?.name || 'Unassigned';
   const initials = `${card.contact?.firstName?.[0] ?? ''}${card.contact?.lastName?.[0] ?? ''}`.toUpperCase() || 'LD';
-  const hotness = deriveHotness(card);
-  const hotnessConf = HOTNESS_CONFIG[hotness];
+  const cardNotes = parseLeadNotes(card.notes);
+  const legacyStatus = typeof card.notes === 'string'
+    ? card.notes.match(/(?:^|\n)Status:\s*([^\r\n]+)/i)?.[1]
+    : undefined;
+  const leadStatus = normalizeLeadStatus(cardNotes.leadStatus || legacyStatus || card.leadStatus || card.status);
+  const leadStatusLabel = LEAD_STATUS_OPTIONS.find(option => option.value === leadStatus)?.label
+    || leadStatus.replace(/_/g, ' ');
   const productName = card.displayProducts?.join(', ') || card.plan?.name || (card.interests && card.interests.length > 0 ? card.interests.join(', ') : 'No Product');
 
   const AVATAR_BG: Record<string, string> = {
@@ -7015,13 +7079,13 @@ function KanbanCard({ card, onEdit, onDelete, onOpen, onCall, onWhatsApp, onView
         </div>
       </div>
 
-      {/* Line 2: Creation date and Hotness level */}
+      {/* Line 2: Creation date and lead status */}
       <div className="flex items-center justify-between gap-1.5 text-[10px]">
         <span className="text-slate-500 font-medium">
           Created {formattedDate || '—'}
         </span>
-        <span className={clsx('flex items-center gap-0.5 px-1.5 py-0.5 rounded border text-[9px] font-bold shrink-0', hotnessConf.cls)}>
-          <HotnessIcon level={hotness} /> {hotnessConf.label}
+        <span className={clsx('flex items-center gap-0.5 px-1.5 py-0.5 rounded border text-[9px] font-bold shrink-0', LEAD_STATUS_BADGE_STYLES[leadStatus] || 'text-slate-600 bg-slate-50 border-slate-200')}>
+          {leadStatusLabel}
         </span>
       </div>
 
@@ -7559,13 +7623,26 @@ function LeadDetailPopup({
   const qc = useQueryClient();
   const [commentText, setCommentText] = useState('');
   const { dropdownMenus, getOptions } = useMasterDropdowns();
-  const leadStatusOptions = useMemo(() => getOptions('Lead', 'Lead Status', [
-    { value: 'NOT_INTERESTED', label: 'Not Interested' },
-    { value: 'LEAD_LOST', label: 'Lead Lost' },
-    { value: 'INTERESTED', label: 'Interested' },
-    { value: 'HOT', label: 'Hot' },
-    { value: 'VERY_HOT', label: 'Very Hot' },
-  ]), [getOptions, dropdownMenus]);
+  const leadStatusOptions = useMemo(() => {
+    const raw = getOptions('Lead', 'Lead Status', [
+      { value: 'NOT_INTERESTED', label: 'Not Interested' },
+      { value: 'LEAD_LOST', label: 'Lead Lost' },
+      { value: 'INTERESTED', label: 'Interested' },
+      { value: 'HOT', label: 'Hot' },
+      { value: 'VERY_HOT', label: 'Very Hot' },
+    ]);
+    return raw.map(opt => {
+      const v = typeof opt === 'string' ? opt : opt.value;
+      const l = typeof opt === 'string' ? opt : opt.label;
+      const u = v.trim().toUpperCase().replace(/\s+/g, '_');
+      if (u === 'NOT_INTERESTED') return { value: 'NOT_INTERESTED', label: l === v && u === v ? 'Not Interested' : l };
+      if (u === 'LEAD_LOST') return { value: 'LEAD_LOST', label: l === v && u === v ? 'Lead Lost' : l };
+      if (u === 'INTERESTED') return { value: 'INTERESTED', label: l === v && u === v ? 'Interested' : l };
+      if (u === 'HOT') return { value: 'HOT', label: l === v && u === v ? 'Hot' : l };
+      if (u === 'VERY_HOT') return { value: 'VERY_HOT', label: l === v && u === v ? 'Very Hot' : l };
+      return { value: v, label: l };
+    });
+  }, [getOptions, dropdownMenus]);
   const leadSourceOptions = useMemo(() => getOptions('Lead', 'Lead Source', [
     'Social Media', 'Our Customer Self', 'Refered by our customer', 'Walkin', 'BNI',
   ]), [getOptions, dropdownMenus]);
@@ -7726,9 +7803,13 @@ function LeadDetailPopup({
   });
 
   const c = fullLead.contact;
-  const hotness = deriveHotness(fullLead);
-  const hotnessConf = HOTNESS_CONFIG[hotness];
   const leadNotes = parseLeadNotes(fullLead.notes);
+  const legacyLeadStatus = typeof fullLead.notes === 'string'
+    ? fullLead.notes.match(/(?:^|\n)Status:\s*([^\r\n]+)/i)?.[1]
+    : undefined;
+  const leadStatus = normalizeLeadStatus(leadNotes.leadStatus || legacyLeadStatus || fullLead.leadStatus || fullLead.status);
+  const leadStatusLabel = LEAD_STATUS_OPTIONS.find(option => option.value === leadStatus)?.label
+    || leadStatus.replace(/_/g, ' ');
   const assigneeName = fullLead.assignedEmployee?.employeeProfile
     ? `${fullLead.assignedEmployee.employeeProfile.firstName} ${fullLead.assignedEmployee.employeeProfile.lastName}`
     : fullLead.assignedEmployee?.name || 'Unassigned';
@@ -7758,8 +7839,8 @@ function LeadDetailPopup({
               <span className={clsx('text-[9px] px-2 py-0.5 rounded-full font-bold border uppercase tracking-wider', BADGE_STYLES[fullLead.stage] ?? 'bg-gray-100 text-gray-700 border-gray-200')}>
                 {STAGE_LABELS[fullLead.stage] ?? fullLead.stage}
               </span>
-              <span className={clsx('flex items-center gap-0.5 text-[9px] px-1.5 py-0.5 rounded border font-bold', hotnessConf.cls)}>
-                <HotnessIcon level={hotness} /> {hotnessConf.label}
+              <span className={clsx('flex items-center gap-0.5 text-[9px] px-1.5 py-0.5 rounded border font-bold', LEAD_STATUS_BADGE_STYLES[leadStatus] || 'text-slate-600 bg-slate-50 border-slate-200')}>
+                {leadStatusLabel}
               </span>
               {fullLead.plan && <span className="text-[10px] text-slate-500">• {fullLead.plan.name}</span>}
             </div>

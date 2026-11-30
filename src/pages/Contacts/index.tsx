@@ -73,9 +73,6 @@ const DEFAULT_OCCUPATION_TYPE_OPTIONS = [
   'Other',
 ];
 
-const EDUCATION_OPTIONS = getActiveDropdownOptions('Contact', 'Education', DEFAULT_EDUCATION_OPTIONS).map(o => o.value);
-const OCCUPATION_TYPE_OPTIONS = getActiveDropdownOptions('Contact', 'Occupation', DEFAULT_OCCUPATION_TYPE_OPTIONS).map(o => o.value);
-
 const INDIAN_STATES_AND_UTS = INDIA_STATE_DISTRICTS
   .map(({ state }) => state)
   .sort((a, b) => a.localeCompare(b));
@@ -576,7 +573,59 @@ function MultiSelectBox({
 import { canEditModule, canManageModule } from '../../utils/permissions';
 
 export default function Contacts() {
-  const { getOptions: getDropdownOptions } = useMasterDropdowns();
+  const { dropdownMenus, getOptions: getDropdownOptions } = useMasterDropdowns();
+  const EDUCATION_OPTIONS = useMemo(
+    () => getDropdownOptions('Contact', 'Education', DEFAULT_EDUCATION_OPTIONS).map(o => typeof o === 'string' ? o : o.value),
+    [getDropdownOptions, dropdownMenus]
+  );
+  const OCCUPATION_TYPE_OPTIONS = useMemo(
+    () => getDropdownOptions('Contact', 'Occupation', DEFAULT_OCCUPATION_TYPE_OPTIONS).map(o => typeof o === 'string' ? o : o.value),
+    [getDropdownOptions, dropdownMenus]
+  );
+  const genderOptions = useMemo(() => {
+    const raw = getDropdownOptions('Contact', 'Gender', ['Male', 'Female', 'Other']);
+    return raw.map(opt => {
+      const v = typeof opt === 'string' ? opt : opt.value;
+      const l = typeof opt === 'string' ? opt : opt.label;
+      const u = v.trim().toUpperCase();
+      if (u === 'MALE' || u === 'FEMALE' || u === 'OTHER') return { value: u, label: l };
+      return { value: v, label: l };
+    });
+  }, [getDropdownOptions, dropdownMenus]);
+  const maritalStatusOptions = useMemo(() => {
+    const raw = getDropdownOptions('Contact', 'Marital Status', ['Single', 'Married', 'Divorced', 'Widowed']);
+    return raw.map(opt => {
+      const v = typeof opt === 'string' ? opt : opt.value;
+      const l = typeof opt === 'string' ? opt : opt.label;
+      const u = v.trim().toUpperCase();
+      if (['SINGLE', 'MARRIED', 'DIVORCED', 'WIDOWED'].includes(u)) return { value: u, label: l };
+      return { value: v, label: l };
+    });
+  }, [getDropdownOptions, dropdownMenus]);
+  const leadStatusOptions = useMemo(() => {
+    const raw = getDropdownOptions('Lead', 'Lead Status', ['INTERESTED', 'HOT', 'VERY_HOT', 'NOT_INTERESTED', 'LEAD_LOST']);
+    return raw.map(opt => {
+      const v = typeof opt === 'string' ? opt : opt.value;
+      const l = typeof opt === 'string' ? opt : opt.label;
+      const u = v.trim().toUpperCase().replace(/\s+/g, '_');
+      if (u === 'INTERESTED') return { value: 'INTERESTED', label: l === v && u === v ? 'Interested' : l };
+      if (u === 'HOT') return { value: 'HOT', label: 'Hot 🔥' };
+      if (u === 'VERY_HOT') return { value: 'VERY_HOT', label: 'Very Hot 🔥🔥' };
+      if (u === 'NOT_INTERESTED') return { value: 'NOT_INTERESTED', label: l === v && u === v ? 'Not Interested' : l };
+      if (u === 'LEAD_LOST') return { value: 'LEAD_LOST', label: l === v && u === v ? 'Lead Lost' : l };
+      return { value: v, label: l };
+    });
+  }, [getDropdownOptions, dropdownMenus]);
+  const leadTypeOptions = useMemo(() => {
+    const raw = getDropdownOptions('Lead', 'Lead Type', ['Fresh', 'Renewal', 'Porting']);
+    return raw.map(opt => {
+      const v = typeof opt === 'string' ? opt : opt.value;
+      const l = typeof opt === 'string' ? opt : opt.label;
+      const u = v.trim().toUpperCase();
+      if (u === 'FRESH' || u === 'RENEWAL' || u === 'PORTING') return { value: u, label: l };
+      return { value: v, label: l };
+    });
+  }, [getDropdownOptions, dropdownMenus]);
   const user = useAuthStore(s => s.user);
   const canEditContacts = canEditModule(user, 'contacts');
   const canManageContacts = canManageModule(user, 'contacts');
@@ -686,13 +735,16 @@ export default function Contacts() {
   const { user: authUser } = useAuthStore();
   const isAdminOrSuperadmin = authUser?.role === 'OWNER' || authUser?.role === 'SUPERADMIN' || authUser?.role === 'ADMIN';
 
-  const LEAD_SOURCES = useMemo(() => [
-    'Social Media',
-    'Our Customer Self',
-    'Refered by our customer',
-    'Walkin',
-    'BNI'
-  ], []);
+  const LEAD_SOURCES = useMemo(
+    () => getDropdownOptions('Lead', 'Lead Source', [
+      'Social Media',
+      'Our Customer Self',
+      'Refered by our customer',
+      'Walkin',
+      'BNI'
+    ]).map(o => typeof o === 'string' ? o : o.value),
+    [getDropdownOptions, dropdownMenus]
+  );
 
 
 
@@ -958,7 +1010,7 @@ export default function Contacts() {
     const configuredDistricts = getDropdownOptions('Contact', 'District').map(option => option.value);
     return [...new Set([...stateDistricts, ...configuredDistricts])]
       .sort((a, b) => a.localeCompare(b));
-  }, [getDropdownOptions, personalFields.state]);
+  }, [getDropdownOptions, dropdownMenus, personalFields.state]);
 
   const [leadInfoFields, setLeadInfoFields] = useState({
     profileType: 'Lead Profile', // 'Lead Profile' | 'Client Profile'
@@ -5903,9 +5955,9 @@ export default function Contacts() {
               <label className="label text-[11px] font-bold text-slate-600">Gender</label>
               <select className="input text-xs w-full bg-white shadow-2xs mt-1" value={filterGender} onChange={e => setFilterGender(e.target.value)}>
                 <option value="ALL">All Genders</option>
-                <option value="MALE">Male</option>
-                <option value="FEMALE">Female</option>
-                <option value="OTHER">Other</option>
+                {genderOptions.map(opt => (
+                  <option key={opt.value} value={opt.value}>{opt.label}</option>
+                ))}
               </select>
             </div>
 
@@ -5914,10 +5966,9 @@ export default function Contacts() {
               <label className="label text-[11px] font-bold text-slate-600">Marital Status</label>
               <select className="input text-xs w-full bg-white shadow-2xs mt-1" value={filterMaritalStatus} onChange={e => setFilterMaritalStatus(e.target.value)}>
                 <option value="ALL">All Statuses</option>
-                <option value="SINGLE">Single</option>
-                <option value="MARRIED">Married</option>
-                <option value="DIVORCED">Divorced</option>
-                <option value="WIDOWED">Widowed</option>
+                {maritalStatusOptions.map(opt => (
+                  <option key={opt.value} value={opt.value}>{opt.label}</option>
+                ))}
               </select>
             </div>
 
@@ -6691,11 +6742,9 @@ export default function Contacts() {
                                 value={card.leadStatus}
                                 onChange={e => updateProductInterest(card.id, 'leadStatus', e.target.value)}
                               >
-                                <option value="INTERESTED">Interested</option>
-                                <option value="HOT">Hot 🔥</option>
-                                <option value="VERY_HOT">Very Hot 🔥🔥</option>
-                                <option value="NOT_INTERESTED">Not Interested</option>
-                                <option value="LEAD_LOST">Lead Lost</option>
+                                {leadStatusOptions.map(opt => (
+                                  <option key={opt.value} value={opt.value}>{opt.label}</option>
+                                ))}
                               </select>
                             </div>
                             <div>
@@ -6706,9 +6755,9 @@ export default function Contacts() {
                                 value={card.leadType}
                                 onChange={e => updateProductInterest(card.id, 'leadType', e.target.value)}
                               >
-                                <option value="FRESH">Fresh</option>
-                                <option value="RENEWAL">Renewal</option>
-                                <option value="PORTING">Porting</option>
+                                {leadTypeOptions.map(opt => (
+                                  <option key={opt.value} value={opt.value}>{opt.label}</option>
+                                ))}
                               </select>
                             </div>
                           </div>
@@ -7013,9 +7062,9 @@ export default function Contacts() {
                         onChange={e => setPersonalFields(p => ({ ...p, gender: e.target.value }))}
                       >
                         <option value="">Select Gender</option>
-                        <option value="MALE">Male</option>
-                        <option value="FEMALE">Female</option>
-                        <option value="OTHER">Other</option>
+                        {genderOptions.map(opt => (
+                          <option key={opt.value} value={opt.value}>{opt.label}</option>
+                        ))}
                       </select>
                     </div>
                     <div>
@@ -7026,10 +7075,9 @@ export default function Contacts() {
                         onChange={e => setPersonalFields(p => ({ ...p, maritalStatus: e.target.value }))}
                       >
                         <option value="">Select Status</option>
-                        <option value="SINGLE">Single</option>
-                        <option value="MARRIED">Married</option>
-                        <option value="DIVORCED">Divorced</option>
-                        <option value="WIDOWED">Widowed</option>
+                        {maritalStatusOptions.map(opt => (
+                          <option key={opt.value} value={opt.value}>{opt.label}</option>
+                        ))}
                       </select>
                     </div>
                     {personalFields.maritalStatus === 'MARRIED' && (

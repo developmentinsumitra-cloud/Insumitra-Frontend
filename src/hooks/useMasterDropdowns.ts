@@ -4,6 +4,7 @@ import {
   UsageMapping,
   getStoredDropdownMenus,
   saveStoredDropdownMenus,
+  normalizeDropdownMenus,
   getStoredUsageMappings,
   saveStoredUsageMappings,
   getActiveDropdownOptions,
@@ -24,7 +25,9 @@ export function useMasterDropdowns() {
       .then(res => {
         if (!isMounted) return;
         if (res?.data && Array.isArray(res.data) && res.data.length > 0) {
-          saveStoredDropdownMenus(res.data, false);
+          const deduplicated = normalizeDropdownMenus(res.data);
+          const hadDuplicates = deduplicated.length < res.data.length;
+          saveStoredDropdownMenus(res.data, hadDuplicates);
           setDropdownMenusState(getStoredDropdownMenus());
         }
       })
@@ -64,8 +67,9 @@ export function useMasterDropdowns() {
   const setDropdownMenus = useCallback((updater: DropdownMenu[] | ((prev: DropdownMenu[]) => DropdownMenu[])) => {
     setDropdownMenusState(prev => {
       const next = typeof updater === 'function' ? updater(prev) : updater;
-      saveStoredDropdownMenus(next);
-      return next;
+      const normalized = normalizeDropdownMenus(next);
+      saveStoredDropdownMenus(normalized);
+      return getStoredDropdownMenus();
     });
   }, []);
 

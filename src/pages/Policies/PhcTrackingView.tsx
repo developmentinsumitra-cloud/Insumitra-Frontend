@@ -469,6 +469,7 @@ function PhcHistoryModal({ record, onClose }: { record: PhcPolicyRecord | null; 
 function enrichPhcRecord(r: PhcPolicyRecord, polNotes?: string): PhcPolicyRecord {
   const notesText = polNotes || (r as any).notes || '';
   const extra = notesText ? parseExtraNotes(notesText) : null;
+  const policyCompanyName = String(extra?.companyName || '').trim();
 
   // 1. Resolve base eligible amount from notes, plan, or record
   const baseEligible = (extra?.phcAmount && extra.phcAmount > 0 ? extra.phcAmount : null)
@@ -879,17 +880,34 @@ function enrichPhcRecord(r: PhcPolicyRecord, polNotes?: string): PhcPolicyRecord
     });
 
     const computedYearBalance = Math.max(0, yrEligible - yearUtilizedAmount);
-    const finalYrStatus = hasYearSpecificNotesData
-      ? (yearSpecificPrimary?.claimSettled === 'yes' || String(yearSpecificPrimary?.phcStage || '').toUpperCase().includes('COMPLET')
-          ? 'Completed'
-          : (yearUtilizedAmount >= yrEligible && yrEligible > 0
-              ? 'Fully Utilized'
-              : (yearUtilizedAmount > 0 ? 'Partial Utilized' : 'Upcoming')))
-      : ((idx > 0 && (yearUtilizedAmount > 0 || countedCheckups.length > 0) && (!yrStatus || yrStatus === 'Upcoming'))
-          ? (yearUtilizedAmount >= yrEligible && yrEligible > 0
-              ? 'Fully Utilized'
-              : (yearUtilizedAmount > 0 ? 'Partial Utilized' : yrStatus))
-          : yrStatus);
+    const allYearCheckupsCompleted = yrCheckups.length > 0 && yrCheckups.every(isPhcEntryCompleted);
+    const hasInProgressCheckup = yrCheckups.some(isPhcEntryInProgress);
+    const isYearStageCompleted = idx === 0
+      ? Boolean(isStageCompleted || extra?.phcClaimSettled || allYearCheckupsCompleted)
+      : Boolean(
+          yearSpecificPrimary?.claimSettled === 'yes' ||
+          String(yearSpecificPrimary?.phcStage || '').toUpperCase().includes('COMPLET') ||
+          allYearCheckupsCompleted
+        );
+
+    let finalYrStatus: PhcStatus = yrStatus;
+    if (yrEligible <= 0) {
+      finalYrStatus = 'Not Applicable Yet';
+    } else if (yearUtilizedAmount >= yrEligible && yrEligible > 0) {
+      if (hasInProgressCheckup) {
+        finalYrStatus = 'Partial Utilized';
+      } else if (isYearStageCompleted) {
+        finalYrStatus = 'Completed';
+      } else {
+        finalYrStatus = 'Fully Utilized';
+      }
+    } else if (yearUtilizedAmount > 0) {
+      finalYrStatus = 'Partial Utilized';
+    } else if (hasYearSpecificNotesData || idx > 0) {
+      finalYrStatus = (!yrStatus || yrStatus === 'Completed' || yrStatus === 'Fully Utilized' || yrStatus === 'Partial Utilized')
+        ? 'Upcoming'
+        : yrStatus;
+    }
 
     return {
       ...yr,
@@ -915,14 +933,22 @@ function enrichPhcRecord(r: PhcPolicyRecord, polNotes?: string): PhcPolicyRecord
   const finalBalanceAmount = (extra?.phcBalanceAmount !== undefined && extra.phcBalanceAmount !== null && extra.phcBalanceAmount >= 0)
     ? extra.phcBalanceAmount
     : Math.max(0, eligibleAmount - finalUtilizedAmount);
+  const currentYearRecord = years.find(y => y.isCurrent) || years[0];
+  const finalPhcStatus = currentYearRecord ? currentYearRecord.status : phcStatus;
 
   return {
     ...r,
+    ...(policyCompanyName
+      ? {
+          companyName: policyCompanyName,
+          companyInitials: policyCompanyName.substring(0, 4).toUpperCase(),
+        }
+      : {}),
     eligibleAmount,
     utilizedAmount: finalUtilizedAmount,
     balanceAmount: finalBalanceAmount,
     totalYears,
-    phcStatus,
+    phcStatus: finalPhcStatus,
     phcFrequency,
     years,
     insuredPersons: years.find(y => y.isCurrent)?.insuredPersons || years[0]?.insuredPersons || defaultInsuredPersons,
@@ -1250,7 +1276,14 @@ export default function PhcTrackingView() {
     if (phcYearFilter !== 'All') {
       list = list.filter(p => p.years.some(year => year.label.startsWith(phcYearFilter)));
     }
-    if (phcStatusFilter !== 'All') list = list.filter(p => p.phcStatus === phcStatusFilter);
+    if (phcStatusFilter !== 'All') {
+      list = list.filter(p => {
+        const selectedYear = phcYearFilter === 'All'
+          ? null
+          : p.years.find(year => year.label.startsWith(phcYearFilter));
+        return (selectedYear ? selectedYear.status : p.phcStatus) === phcStatusFilter;
+      });
+    }
     if (companyFilter !== 'All') list = list.filter(p => p.companyName === companyFilter || p.companyInitials === companyFilter);
     
     if (searchQuery.trim()) {
@@ -1588,7 +1621,11 @@ export default function PhcTrackingView() {
 
   const SUMMARY_CARDS = [
     { label: 'Total Active Policies with PHC', value: filteredData.length, sub: 'Filtered Policies', icon: Shield, color: 'border-teal-100', iconBg: 'bg-teal-50 text-teal-600 border-teal-100', isAmount: false },
-    { label: 'Policies with Full Utilisation', value: filteredData.filter(p => p.phcStatus === 'Fully Utilized' || p.phcStatus === 'Completed').length, sub: 'Filtered Policies', icon: CheckCircle2, color: 'border-emerald-100', iconBg: 'bg-emerald-50 text-emerald-600 border-emerald-100', isAmount: false },
+    { label: 'Policies with Full Utilisation', value: filteredData.filter(p => {
+      const selectedYear = phcYearFilter === 'All' ? null : p.years.find(year => year.label.startsWith(phcYearFilter));
+      const effectiveStatus = selectedYear ? selectedYear.status : p.phcStatus;
+      return effectiveStatus === 'Fully Utilized' || effectiveStatus === 'Completed';
+    }).length, sub: 'Filtered Policies', icon: CheckCircle2, color: 'border-emerald-100', iconBg: 'bg-emerald-50 text-emerald-600 border-emerald-100', isAmount: false },
     { label: 'Total PHC Amount', value: filteredData.reduce((s, p) => s + p.eligibleAmount, 0), sub: 'Filtered Policies', icon: Wallet, color: 'border-violet-100', iconBg: 'bg-violet-50 text-violet-600 border-violet-100', isAmount: true },
     { label: 'Total Utilised Amount', value: filteredData.reduce((s, p) => s + p.utilizedAmount, 0), sub: 'Filtered Policies', icon: TrendingUp, color: 'border-blue-100', iconBg: 'bg-blue-50 text-blue-600 border-blue-100', isAmount: true },
   ];
@@ -1980,13 +2017,39 @@ export default function PhcTrackingView() {
 
                 if (familyEntry) {
                   effUtilized = Number(familyEntry.utilizedAmount) || 0;
+                  const isCompleted = isPhcEntryCompleted(familyEntry);
+                  const entryYearNo = Number(familyEntry.yearNo) || rowYear?.yearNo || 1;
+                  const resolvedRowYear = rowYear || r.years.find(year => year.yearNo === entryYearNo) || r.years[0];
+                  const yearFamilyCheckups = (r.allCheckups || []).filter(
+                    (entry: any) =>
+                      String(entry.id || '').startsWith('family-phc-') &&
+                      (Number(entry.yearNo) === entryYearNo || (!entry.yearNo && entryYearNo === 1))
+                  );
+                  const yearFamilyAllocated = yearFamilyCheckups.reduce(
+                    (sum: number, entry: any) => sum + (Number(entry.allocatedAmount || entry.utilizedAmount) || 0),
+                    0
+                  );
+
                   if (String(familyEntry.id || '').startsWith('family-phc-')) {
                     const allocatedAmount = Number(familyEntry.allocatedAmount) || 0;
                     effEligible = allocatedAmount > 0 ? Math.max(allocatedAmount, effUtilized) : effUtilized;
                   } else {
-                    effEligible = rowYear?.eligibleAmount || r.eligibleAmount || 0;
+                    const baseYearEligible = resolvedRowYear?.eligibleAmount || r.eligibleAmount || 0;
+                    if (isCompleted && (resolvedRowYear?.balanceAmount === 0 || yearFamilyAllocated > 0)) {
+                      effEligible = effUtilized;
+                    } else if (yearFamilyAllocated > 0) {
+                      effEligible = Math.max(effUtilized, baseYearEligible - yearFamilyAllocated);
+                    } else {
+                      effEligible = baseYearEligible;
+                    }
                   }
                   effBalance = Math.max(0, effEligible - effUtilized);
+                  if (resolvedRowYear?.balanceAmount === 0 || (isCompleted && isPhcYearCompleted(resolvedRowYear))) {
+                    effBalance = 0;
+                    if (effEligible > effUtilized) {
+                      effEligible = effUtilized;
+                    }
+                  }
                 } else if (rowYear) {
                   effEligible = rowYear.eligibleAmount;
                   effUtilized = rowYear.utilizedAmount;
@@ -2069,14 +2132,14 @@ export default function PhcTrackingView() {
                           ? <StatusBadge status="Completed" />
                           : <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-black border bg-amber-50 text-amber-700 border-amber-200">{familyEntry.status || 'Under Process'}</span>
                         )
-                      : <StatusBadge status={r.phcStatus} />}
+                      : <StatusBadge status={rowYear?.status || r.phcStatus} />}
                   </td>
                   <td className="px-3 py-3 border border-slate-200 whitespace-nowrap font-black text-slate-900 text-xs">{fmtCurr(effEligible)}</td>
                   <td className="px-3 py-3 border border-slate-200 whitespace-nowrap font-extrabold text-xs">
                     {effUtilized > 0 ? (
                       <span className={clsx(
                         "inline-flex items-center px-1.5 py-0.5 rounded font-black border",
-                        (familyEntry ? isPhcEntryCompleted(familyEntry) : (r.phcStatus === 'Completed' || r.phcStatus === 'Fully Utilized'))
+                        (familyEntry ? isPhcEntryCompleted(familyEntry) : ((rowYear?.status || r.phcStatus) === 'Completed' || (rowYear?.status || r.phcStatus) === 'Fully Utilized'))
                           ? "bg-emerald-50 text-emerald-700 border-emerald-200"
                           : "bg-amber-50 text-amber-700 border-amber-200"
                       )}>

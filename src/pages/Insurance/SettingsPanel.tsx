@@ -3,7 +3,7 @@ import { useState, useEffect, useMemo } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { insuranceService } from '@api/index';
 import { useMasterDropdowns } from '../../hooks/useMasterDropdowns';
-import { DropdownMenu, UsageMapping } from '../../utils/masterDropdowns';
+import { DropdownMenu, UsageMapping, canonicalDropdownKey } from '../../utils/masterDropdowns';
 import { contactFormSchema } from '../Contacts';
 import { leadFormSchema } from '../Leads';
 import { policyFormSchema } from '../Policies';
@@ -429,6 +429,27 @@ export default function SettingsPanel({ initialSubTab = 'dashboard', onBack }: S
       status: 'Active',
       options: ['Monthly', 'Fortnightly', 'Weekly', 'Daily / Instant']
     },
+    {
+      id: 29,
+      name: 'Insurance Company Names',
+      module: 'Insurance Company',
+      totalOptions: 12,
+      status: 'Active',
+      options: [
+        'Star Health',
+        'Niva Bupa',
+        'Care',
+        'Manipal Cigna',
+        'HDFC Ergo',
+        'ICICI Lombard',
+        'Bajaj General',
+        'TATA AIG',
+        'HDFC Life',
+        'ICICI Pru Life',
+        'Bajaj Life',
+        'TATA AIA'
+      ]
+    },
   ];
 
   const defaultUsageMappings: UsageMapping[] = [
@@ -440,6 +461,7 @@ export default function SettingsPanel({ initialSubTab = 'dashboard', onBack }: S
     { id: 6, module: 'Agent', fieldName: 'Branch', dropdownId: 6, isRequired: false, status: 'Active' },
     { id: 7, module: 'Agent', fieldName: 'Bank Name', dropdownId: 7, isRequired: false, status: 'Active' },
     { id: 8, module: 'Agent', fieldName: 'Payout Cycle', dropdownId: 8, isRequired: false, status: 'Active' },
+    { id: 25, module: 'Insurance Company', fieldName: 'Company Name', dropdownId: 29, isRequired: true, status: 'Active' },
   ];
 
   const { dropdownMenus, setDropdownMenus, usageMappings, setUsageMappings } = useMasterDropdowns();
@@ -578,14 +600,31 @@ export default function SettingsPanel({ initialSubTab = 'dashboard', onBack }: S
       toast.error('Please enter dropdown name');
       return;
     }
-    const currentOptions = [...(editingDropdown.options || [])];
+    const trimmedName = editingDropdown.name.trim();
+    const targetCanonical = canonicalDropdownKey(trimmedName);
+    const duplicate = dropdownMenus.find(
+      d => String(d.id) !== String(editingDropdown.id) && canonicalDropdownKey(d.name) === targetCanonical
+    );
+    if (duplicate) {
+      toast.error(`A dropdown named "${duplicate.name}" already exists. Please edit that dropdown directly.`);
+      return;
+    }
+    const rawOptions = [...(editingDropdown.options || [])];
     const pendingInput = editingOptionInput.trim();
-    if (pendingInput && !currentOptions.includes(pendingInput)) {
-      currentOptions.push(pendingInput);
+    if (pendingInput && !rawOptions.some(o => o.toLowerCase() === pendingInput.toLowerCase())) {
+      rawOptions.push(pendingInput);
+    }
+    const seenOpts = new Set<string>();
+    const currentOptions: string[] = [];
+    for (const opt of rawOptions) {
+      const t = String(opt || '').trim();
+      if (!t || seenOpts.has(t.toLowerCase())) continue;
+      seenOpts.add(t.toLowerCase());
+      currentOptions.push(t);
     }
     const updated: DropdownMenu = {
       ...editingDropdown,
-      name: editingDropdown.name.trim(),
+      name: trimmedName,
       options: currentOptions,
       totalOptions: currentOptions.length,
     };
@@ -597,18 +636,25 @@ export default function SettingsPanel({ initialSubTab = 'dashboard', onBack }: S
 
   const handleAddDropdown = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newDropdown.name.trim()) {
+    const trimmedName = newDropdown.name.trim();
+    if (!trimmedName) {
       toast.error('Please enter dropdown name');
       return;
     }
+    const targetCanonical = canonicalDropdownKey(trimmedName);
+    const existing = dropdownMenus.find(d => canonicalDropdownKey(d.name) === targetCanonical);
+    if (existing) {
+      toast.error(`Dropdown "${existing.name}" already exists under ${existing.module}. Please edit it instead of creating a duplicate.`);
+      return;
+    }
     const finalOptions = [...newDropdown.options];
-    if (newDropdown.newOptionInput.trim() && !finalOptions.includes(newDropdown.newOptionInput.trim())) {
+    if (newDropdown.newOptionInput.trim() && !finalOptions.some(o => o.toLowerCase() === newDropdown.newOptionInput.trim().toLowerCase())) {
       finalOptions.push(newDropdown.newOptionInput.trim());
     }
 
     const newDropObj: DropdownMenu = {
       id: Date.now(),
-      name: newDropdown.name.trim(),
+      name: trimmedName,
       module: newDropdown.module,
       status: newDropdown.status,
       options: finalOptions,
@@ -1280,6 +1326,10 @@ export default function SettingsPanel({ initialSubTab = 'dashboard', onBack }: S
                     <option>Rider / Add-on</option>
                     <option>Hospital</option>
                     <option>Agent</option>
+                    <option>Contact</option>
+                    <option>Lead</option>
+                    <option>Policy</option>
+                    <option>Claim</option>
                   </select>
                 </div>
 
@@ -1428,6 +1478,10 @@ export default function SettingsPanel({ initialSubTab = 'dashboard', onBack }: S
                     <option>Rider / Add-on</option>
                     <option>Hospital</option>
                     <option>Agent</option>
+                    <option>Contact</option>
+                    <option>Lead</option>
+                    <option>Policy</option>
+                    <option>Claim</option>
                   </select>
                 </div>
 
@@ -1760,6 +1814,7 @@ export default function SettingsPanel({ initialSubTab = 'dashboard', onBack }: S
                     <option>Hospital</option>
                     <option>Agent</option>
                     <option>Contact</option>
+                    <option>Lead</option>
                     <option>Policy</option>
                     <option>Claim</option>
                   </select>
@@ -1919,6 +1974,7 @@ export default function SettingsPanel({ initialSubTab = 'dashboard', onBack }: S
                     <option>Hospital</option>
                     <option>Agent</option>
                     <option>Contact</option>
+                    <option>Lead</option>
                     <option>Policy</option>
                     <option>Claim</option>
                   </select>

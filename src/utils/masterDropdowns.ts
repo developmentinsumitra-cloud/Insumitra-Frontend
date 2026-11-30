@@ -296,6 +296,27 @@ export const DEFAULT_DROPDOWN_MENUS: DropdownMenu[] = [
     status: 'Active',
     options: [],
   },
+  {
+    id: 29,
+    name: 'Insurance Company Names',
+    module: 'Insurance Company',
+    totalOptions: 12,
+    status: 'Active',
+    options: [
+      'Star Health',
+      'Niva Bupa',
+      'Care',
+      'Manipal Cigna',
+      'HDFC Ergo',
+      'ICICI Lombard',
+      'Bajaj General',
+      'TATA AIG',
+      'HDFC Life',
+      'ICICI Pru Life',
+      'Bajaj Life',
+      'TATA AIA',
+    ],
+  },
 ];
 
 export const DEFAULT_USAGE_MAPPINGS: UsageMapping[] = [
@@ -323,6 +344,7 @@ export const DEFAULT_USAGE_MAPPINGS: UsageMapping[] = [
   { id: 22, module: 'Contact', fieldName: 'Address Type', dropdownId: 25, isRequired: false, status: 'Active' },
   { id: 23, module: 'Contact', fieldName: 'Residency Type', dropdownId: 26, isRequired: false, status: 'Active' },
   { id: 24, module: 'Claim', fieldName: 'Expense Category', dropdownId: 27, isRequired: false, status: 'Active' },
+  { id: 25, module: 'Insurance Company', fieldName: 'Company Name', dropdownId: 29, isRequired: true, status: 'Active' },
 ];
 
 export function getStoredDropdownMenus(): DropdownMenu[] {
@@ -335,14 +357,14 @@ export function getStoredDropdownMenus(): DropdownMenu[] {
         const normalizedMenus = normalizeDropdownMenus(parsed);
         const result: DropdownMenu[] = [...normalizedMenus];
         const existingIds = new Set(normalizedMenus.map(p => String(p.id)));
-        const existingNames = new Set(normalizedMenus.map(p => cleanKey(p.name)));
+        const existingKeys = new Set(normalizedMenus.map(p => canonicalDropdownKey(p.name)));
 
         for (const def of DEFAULT_DROPDOWN_MENUS) {
-          if (!existingIds.has(String(def.id)) && !existingNames.has(cleanKey(def.name))) {
+          if (!existingIds.has(String(def.id)) && !existingKeys.has(canonicalDropdownKey(def.name))) {
             result.push(def);
           }
         }
-        return result;
+        return normalizeDropdownMenus(result);
       }
     }
   } catch {}
@@ -389,12 +411,112 @@ function cleanKey(str: string): string {
   return str.toLowerCase().replace(/[^a-z0-9]/g, '').replace(/ies$/, 'y').replace(/s$/, '');
 }
 
-function normalizeDropdownMenus(menus: DropdownMenu[]): DropdownMenu[] {
-  return menus.map(menu =>
+const CANONICAL_KEY_ALIASES: Record<string, string> = {
+  companycategory: 'companycategory',
+  companycategorie: 'companycategory',
+  insurancecompanycategory: 'companycategory',
+  insurancecompanycategorie: 'companycategory',
+  plancategory: 'plancategory',
+  plancategorie: 'plancategory',
+  insuranceplancategory: 'plancategory',
+  insuranceplancategorie: 'plancategory',
+  policytype: 'policytype',
+  customercategory: 'customercategory',
+  customercategorie: 'customercategory',
+  paymentfrequency: 'paymentfrequency',
+  policystatu: 'policystatus',
+  policystatuse: 'policystatus',
+  policystatus: 'policystatus',
+  familysize: 'familysize',
+  hospitaltype: 'hospitaltype',
+  claimtype: 'claimtype',
+  claimstatu: 'claimstatus',
+  claimstatuse: 'claimstatus',
+  claimstatus: 'claimstatus',
+  expensecategory: 'expensecategory',
+  expensecategorie: 'expensecategory',
+  leadsource: 'leadsource',
+  leadstatu: 'leadstatus',
+  leadstatuse: 'leadstatus',
+  leadstatus: 'leadstatus',
+  leadtype: 'leadtype',
+  relationship: 'relationship',
+  addresstype: 'addresstype',
+  residencytype: 'residencytype',
+  insurancecompanyname: 'insurancecompanyname',
+  insurancecompany: 'insurancecompanyname',
+  companyname: 'insurancecompanyname',
+  maritalstatu: 'maritalstatus',
+  maritalstatus: 'maritalstatus',
+};
+
+export function canonicalDropdownKey(str: string): string {
+  const k = cleanKey(str || '');
+  return CANONICAL_KEY_ALIASES[k] || k;
+}
+
+function mergeUniqueOptions(optionLists: string[][]): string[] {
+  const seen = new Set<string>();
+  const merged: string[] = [];
+  for (const list of optionLists) {
+    if (!Array.isArray(list)) continue;
+    for (const rawOpt of list) {
+      const opt = String(rawOpt || '').trim();
+      if (!opt) continue;
+      const lower = opt.toLowerCase();
+      if (seen.has(lower)) continue;
+      seen.add(lower);
+      merged.push(opt);
+    }
+  }
+  return merged;
+}
+
+export function normalizeDropdownMenus(menus: DropdownMenu[]): DropdownMenu[] {
+  const preNormalized = menus.map(menu =>
     cleanKey(menu.module) === 'contact' && cleanKey(menu.name) === 'city'
       ? { ...menu, name: 'District' }
       : menu
   );
+
+  const defaultByCanonicalKey = new Map<string, DropdownMenu>();
+  DEFAULT_DROPDOWN_MENUS.forEach(def => {
+    const key = canonicalDropdownKey(def.name);
+    if (!defaultByCanonicalKey.has(key)) {
+      defaultByCanonicalKey.set(key, def);
+    }
+  });
+
+  const groups = new Map<string, DropdownMenu[]>();
+  preNormalized.forEach((menu, index) => {
+    const key = canonicalDropdownKey(menu.name) || `__unnamed_${index}`;
+    const existing = groups.get(key) || [];
+    existing.push(menu);
+    groups.set(key, existing);
+  });
+
+  const deduplicated: DropdownMenu[] = [];
+  groups.forEach((group, key) => {
+    const defaultDef = defaultByCanonicalKey.get(key);
+    const primary =
+      (defaultDef && group.find(item => String(item.id) === String(defaultDef.id))) ||
+      group.find(item => item.status === 'Active') ||
+      group[0];
+
+    const orderedGroup = [primary, ...group.filter(item => item !== primary)];
+    const mergedOptions = mergeUniqueOptions(orderedGroup.map(item => item.options || []));
+    const anyActive = group.some(item => item.status === 'Active');
+
+    deduplicated.push({
+      ...primary,
+      name: defaultDef ? defaultDef.name : primary.name.trim(),
+      status: anyActive ? 'Active' : primary.status,
+      options: mergedOptions,
+      totalOptions: mergedOptions.length,
+    });
+  });
+
+  return deduplicated;
 }
 
 export function getHospitalTypeOptions(providedMenus?: DropdownMenu[]): Array<{ value: string; label: string }> {
@@ -402,8 +524,7 @@ export function getHospitalTypeOptions(providedMenus?: DropdownMenu[]): Array<{ 
   const configuredOptions = menus
     .filter(menu =>
       menu.status === 'Active' &&
-      cleanKey(menu.module) === 'hospital' &&
-      ['hospitaltype', 'hospitaltypes'].includes(cleanKey(menu.name))
+      canonicalDropdownKey(menu.name) === 'hospitaltype'
     )
     .flatMap(menu => Array.isArray(menu.options) ? menu.options : [])
     .map(option => option.trim())
@@ -420,7 +541,8 @@ export function getActiveDropdownOptions(
   providedMenus?: DropdownMenu[]
 ): Array<{ value: string; label: string }> {
   const menus = (providedMenus && providedMenus.length > 0) ? providedMenus : getStoredDropdownMenus();
-  const targetKey = cleanKey(fieldName);
+  const targetKey = canonicalDropdownKey(fieldName);
+  const targetRawKey = cleanKey(fieldName);
   const targetModule = cleanKey(moduleName);
 
   const isPolicyFamily = (mod: string) => {
@@ -428,17 +550,18 @@ export function getActiveDropdownOptions(
     return m === 'policy' || m === 'plan' || m === 'insurancecompany' || m === 'company';
   };
 
-  // 1. First attempt: match by exact name AND matching module (or policy family)
+  // 1. First attempt: match by canonical/exact name AND matching module (or policy family)
   let matched = menus.find(
     m => m.status === 'Active' &&
-      cleanKey(m.name) === targetKey &&
+      (canonicalDropdownKey(m.name) === targetKey || cleanKey(m.name) === targetRawKey) &&
       (cleanKey(m.module) === targetModule || (isPolicyFamily(targetModule) && isPolicyFamily(m.module)))
   );
 
-  // 2. Second attempt: match by exact name alone across all modules
+  // 2. Second attempt: match by canonical/exact name alone across all modules
   if (!matched) {
     matched = menus.find(
-      m => m.status === 'Active' && cleanKey(m.name) === targetKey
+      m => m.status === 'Active' &&
+        (canonicalDropdownKey(m.name) === targetKey || cleanKey(m.name) === targetRawKey)
     );
   }
 
@@ -460,10 +583,11 @@ export function getActiveDropdownOptions(
       'policystatuses': ['policystatus', 'status'],
     };
 
-    const targetAliases = aliases[targetKey] || [];
+    const targetAliases = aliases[targetRawKey] || aliases[targetKey] || [];
     matched = menus.find(
       m => m.status === 'Active' && (
         targetAliases.includes(cleanKey(m.name)) ||
+        targetAliases.includes(canonicalDropdownKey(m.name)) ||
         targetAliases.some(alias => cleanKey(m.name).includes(alias) || alias.includes(cleanKey(m.name)))
       )
     );
@@ -473,7 +597,7 @@ export function getActiveDropdownOptions(
   if (!matched) {
     matched = menus.find(
       m => m.status === 'Active' && (
-        cleanKey(m.name).includes(targetKey) || targetKey.includes(cleanKey(m.name))
+        cleanKey(m.name).includes(targetRawKey) || targetRawKey.includes(cleanKey(m.name))
       )
     );
   }
@@ -503,9 +627,13 @@ export function getModuleCustomDropdowns(moduleName: string, providedMenus?: Dro
     'paymentfrequency', 'paymentfrequencies', 'policystatus', 'policystatuses', 'policystatuse', 'policystatu', 'status', 'statuses',
     'gender', 'maritalstatus', 'education', 'occupation', 'relationship', 'relationships', 'contactrole',
     'claimtype', 'claimtypes', 'claimstatus', 'claimstatuses', 'claimstatuse', 'claimstatu', 'hospitaltype', 'hospitaltypes',
+    'expensecategory', 'expensecategories',
     'companycategory', 'companycategories', 'insurancecompanycategory', 'insurancecompanycategories',
+    'insurancecompanyname', 'insurancecompanynames', 'companyname', 'insurancecompany',
     'plancategory', 'plancategories', 'insuranceplancategory',
-    'familysize', 'familysizes'
+    'familysize', 'familysizes',
+    'district', 'addresstype', 'residencytype',
+    'leadsource', 'leadsources', 'leadstatus', 'leadstatuses'
   ]);
 
   return menus.filter(m => {
@@ -513,9 +641,13 @@ export function getModuleCustomDropdowns(moduleName: string, providedMenus?: Dro
     const mod = cleanKey(m.module);
     const matchesModule = mod === targetModule || (isPolicyFamily(targetModule) && isPolicyFamily(mod));
     if (!matchesModule) return false;
+    const canonKey = canonicalDropdownKey(m.name);
     const nameKey = cleanKey(m.name);
     const rawKey = m.name.toLowerCase().replace(/[^a-z0-9]/g, '');
-    return !standardFields.has(nameKey) && !standardFields.has(rawKey);
+    if (targetModule === 'lead' && (canonKey === 'leadtype' || rawKey === 'leadtypes')) {
+      return false;
+    }
+    return !standardFields.has(canonKey) && !standardFields.has(nameKey) && !standardFields.has(rawKey);
   });
 }
 

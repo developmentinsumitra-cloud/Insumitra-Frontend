@@ -125,7 +125,14 @@ export default function ClaimPolicyDetailsTab({
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [policyUrl]);
-  const companyName = p.plan?.company?.name || p.companyName || '—';
+  // Read insurance company from policy notes first (user-set, accurate), then fall back to plan.company.name
+  const companyName = (() => {
+    if (p.notes && typeof p.notes === 'string') {
+      const line = p.notes.split(/\r?\n/).find((l: string) => l.startsWith('Insurance Company:'));
+      if (line) return line.slice('Insurance Company:'.length).trim();
+    }
+    return p.plan?.company?.name || p.companyName || '—';
+  })();
   const planName = p.plan?.name || p.productName || '—';
   const planCategory = p.plan?.category || p.category || 'Health';
   const sumAssuredVal = p.sumAssured || p.sumInsured || p.plan?.sumInsured;

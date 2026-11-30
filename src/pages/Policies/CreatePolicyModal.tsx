@@ -156,6 +156,100 @@ export function formatPolicyRelationship(
   return clean.charAt(0).toUpperCase() + clean.slice(1).toLowerCase().replace(/_/g, ' ');
 }
 
+export function matchContactRelationshipByName<T = any>(
+  rels: T[] | undefined | null,
+  targetName: string,
+  isReverse: boolean = false,
+): T | undefined {
+  if (!Array.isArray(rels) || rels.length === 0) return undefined;
+  const norm = (s: any) => String(s || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  const target = norm(targetName);
+  if (!target) return undefined;
+
+  const getNames = (rel: any) => {
+    const c = isReverse ? (rel?.primaryContact || rel?.contact || rel) : (rel?.relatedContact || rel?.contact || rel);
+    const full = norm([c?.firstName, c?.middleName, c?.lastName].filter(Boolean).join(' ') || c?.name);
+    const firstLast = norm([c?.firstName, c?.lastName].filter(Boolean).join(' '));
+    return { full, firstLast };
+  };
+
+  // Pass 1: exact full name match
+  const exactFull = rels.find(r => getNames(r).full === target);
+  if (exactFull) return exactFull;
+
+  // Pass 2: exact first + last name match
+  const exactFirstLast = rels.find(r => {
+    const { firstLast } = getNames(r);
+    return firstLast && firstLast === target;
+  });
+  if (exactFirstLast) return exactFirstLast;
+
+  // Pass 3: partial match only when first names match so middle names cannot cross-match another relative
+  const targetFirst = target.split(' ')[0];
+  return rels.find(r => {
+    const { full, firstLast } = getNames(r);
+    const cand = full || firstLast;
+    if (!cand) return false;
+    const candFirst = cand.split(' ')[0];
+    if (targetFirst && candFirst && targetFirst !== candFirst) return false;
+    return target.includes(cand) || cand.includes(target);
+  });
+}
+
+export function parseYmdParts(val?: any): { year: number; month: number; day: number } | null {
+  if (!val) return null;
+  if (val instanceof Date) {
+    if (isNaN(val.getTime())) return null;
+    return { year: val.getFullYear(), month: val.getMonth() + 1, day: val.getDate() };
+  }
+  const str = String(val).trim();
+  if (!str) return null;
+  const ymd = str.match(/^(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})/);
+  if (ymd) {
+    return { year: parseInt(ymd[1], 10), month: parseInt(ymd[2], 10), day: parseInt(ymd[3], 10) };
+  }
+  const dmy = str.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})/);
+  if (dmy) {
+    return { year: parseInt(dmy[3], 10), month: parseInt(dmy[2], 10), day: parseInt(dmy[1], 10) };
+  }
+  const d = new Date(str);
+  if (isNaN(d.getTime())) return null;
+  return { year: d.getFullYear(), month: d.getMonth() + 1, day: d.getDate() };
+}
+
+function formatUtcNoonYmd(utcDate: Date): string {
+  const y = utcDate.getUTCFullYear();
+  const m = String(utcDate.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(utcDate.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export function calculatePolicyEndDateYmd(startVal?: any, years: number = 1): string {
+  const p = parseYmdParts(startVal);
+  if (!p || !Number.isFinite(years) || years <= 0) return '';
+  const endUtc = new Date(Date.UTC(p.year + years, p.month - 1, p.day - 1, 12, 0, 0));
+  if (isNaN(endUtc.getTime())) return '';
+  return formatUtcNoonYmd(endUtc);
+}
+
+export function calculatePolicyMaturityDateYmd(startVal?: any, years: number = 1): string {
+  const p = parseYmdParts(startVal);
+  if (!p || !Number.isFinite(years) || years <= 0) return '';
+  const matUtc = new Date(Date.UTC(p.year + years, p.month - 1, p.day, 12, 0, 0));
+  if (isNaN(matUtc.getTime())) return '';
+  return formatUtcNoonYmd(matUtc);
+}
+
+export function calculatePolicyDurationYears(startDate?: any, endDate?: any): number | null {
+  const s = parseYmdParts(startDate);
+  const e = parseYmdParts(endDate);
+  if (!s || !e) return null;
+  const startMs = Date.UTC(s.year, s.month - 1, s.day, 12, 0, 0);
+  const endMs = Date.UTC(e.year, e.month - 1, e.day, 12, 0, 0);
+  if (endMs < startMs) return null;
+  return Math.max(1, Math.round((endMs - startMs + 86400000) / (365.25 * 86400000)));
+}
+
 export default function CreatePolicyModal({
   open,
   onClose,
@@ -248,13 +342,53 @@ export default function CreatePolicyModal({
   }, [user, employees]);
 
   const paymentFrequencyOptions = useMemo(() => {
-    return getOptions('Policy', 'Payment Frequency', [
+    const raw = getOptions('Policy', 'Payment Frequency', [
       { value: 'YEARLY', label: 'Yearly' },
       { value: 'HALF_YEARLY', label: 'Half Yearly' },
       { value: 'QUARTERLY', label: 'Quarterly' },
       { value: 'MONTHLY', label: 'Monthly' },
       { value: 'SINGLE', label: 'One Time' },
     ]);
+    return raw.map(opt => {
+      const val = typeof opt === 'string' ? opt : opt.value;
+      const lbl = typeof opt === 'string' ? opt : opt.label;
+      const u = val.trim().toUpperCase().replace(/[\s-]+/g, '_');
+      if (u === 'YEARLY') return { value: 'YEARLY', label: lbl };
+      if (u === 'HALF_YEARLY') return { value: 'HALF_YEARLY', label: lbl };
+      if (u === 'QUARTERLY') return { value: 'QUARTERLY', label: lbl };
+      if (u === 'MONTHLY') return { value: 'MONTHLY', label: lbl };
+      if (u === 'SINGLE' || u === 'ONE_TIME') return { value: 'SINGLE', label: lbl };
+      return { value: val, label: lbl };
+    });
+  }, [getOptions, dropdownMenus]);
+
+  const relationshipOptions = useMemo(() => {
+    const defaults = [
+      'Spouse', 'Husband', 'Wife', 'Son', 'Daughter', 'Father', 'Mother',
+      'Brother', 'Sister', 'Uncle', 'Aunt / Unty', 'Nephew', 'Niece', 'Child',
+      'Grandfather', 'Grandmother', 'Grandson', 'Granddaughter', 'In-Law', 'Dependent', 'Other',
+    ];
+    const configured = getOptions('Contact', 'Relationships', []).map(o => typeof o === 'string' ? o : o.value);
+    const seen = new Set<string>();
+    const combined: Array<{ value: string; label: string }> = [];
+    for (const item of [...configured, ...defaults]) {
+      const t = String(item || '').trim();
+      if (!t || seen.has(t.toLowerCase())) continue;
+      seen.add(t.toLowerCase());
+      combined.push({ value: t, label: t });
+    }
+    return combined;
+  }, [getOptions, dropdownMenus]);
+
+  const connectedGenderOptions = useMemo(() => {
+    const raw = getOptions('Contact', 'Gender', ['Male', 'Female', 'Other']);
+    return raw.map(opt => {
+      const v = typeof opt === 'string' ? opt : opt.value;
+      const l = typeof opt === 'string' ? opt : opt.label;
+      const u = v.trim().toUpperCase();
+      if (u === 'MALE' || u === 'FEMALE' || u === 'OTHER') return { value: u, label: l };
+      return { value: v, label: l };
+    });
   }, [getOptions, dropdownMenus]);
 
   const familySizeOptions = useMemo(() => {
@@ -443,13 +577,9 @@ export default function CreatePolicyModal({
             .map((m: any, idx: number) => {
               let relToUse = m.relationship;
               let genToUse = m.gender;
-              const mNameLower = (m.name || `${m.firstName || ''} ${m.lastName || ''}`).trim().toLowerCase();
+              const mName = (m.name || [m.firstName, m.middleName, m.lastName].filter(Boolean).join(' ')).trim();
               if (policyToEdit.contact?.relationships) {
-                const matchedRel = policyToEdit.contact.relationships.find((r: any) => {
-                  const rc = r.relatedContact || r.contact;
-                  const rNameLower = `${rc?.firstName || ''} ${rc?.lastName || ''}`.trim().toLowerCase();
-                  return rNameLower && (rNameLower === mNameLower || mNameLower.includes(rNameLower) || rNameLower.includes(mNameLower));
-                });
+                const matchedRel = matchContactRelationshipByName(policyToEdit.contact.relationships, mName, false);
                 if (matchedRel?.relationshipType) {
                   relToUse = matchedRel.relationshipType;
                   if (matchedRel.relatedContact?.gender) genToUse = matchedRel.relatedContact.gender;
@@ -458,7 +588,7 @@ export default function CreatePolicyModal({
               const formattedRel = formatPolicyRelationship(relToUse, genToUse, true);
               return {
                 id: m.id || `member-${idx}`,
-                name: m.name || `${m.firstName || ''} ${m.lastName || ''}`.trim(),
+                name: mName,
                 relationship: formattedRel,
                 contactNo: cleanConnectedPhone(m.phone || m.contactNo),
                 dob: m.dateOfBirth ? m.dateOfBirth.slice(0, 10) : (m.dob || ''),
@@ -466,7 +596,13 @@ export default function CreatePolicyModal({
                 isCovered: m.isCovered !== false,
                 isNominee: !!m.isNominee,
                 nomineeName: m.nomineeName || '',
-                nomineeRelation: formatPolicyRelationship(m.nomineeRelation || relToUse, genToUse, true),
+                nomineeRelation: (() => {
+                  if (!m.isNominee) return '';
+                  const formattedNomRel = formatPolicyRelationship(m.nomineeRelation || relToUse, genToUse, true);
+                  const isSpouseVariant = ['spouse', 'husband', 'wife'].includes(formattedNomRel.toLowerCase());
+                  const isPersonNonSpouse = formattedRel && !['spouse', 'husband', 'wife'].includes(formattedRel.toLowerCase());
+                  return (isSpouseVariant && isPersonNonSpouse) ? formattedRel : (formattedNomRel || formattedRel);
+                })(),
                 nomineeContact: m.nomineeContact || '',
                 nomineeDob: m.nomineeDob || '',
                 nomineePercentage: m.nomineePercentage && Number(m.nomineePercentage) > 0 ? m.nomineePercentage : '',
@@ -474,19 +610,11 @@ export default function CreatePolicyModal({
             });
 
           if (policyToEdit.contact?.relationships && Array.isArray(policyToEdit.contact.relationships) && policyToEdit.contact.relationships.length > 0) {
-            const validRelNames = new Set<string>(policyToEdit.contact.relationships.map((r: any) => {
-              const rc = r.relatedContact || r.contact;
-              return String(`${rc?.firstName || ''} ${rc?.lastName || ''}`).trim().toLowerCase();
-            }));
             const notesCpNames = new Set<string>((extra.connectedPersons || []).map((cp: any) => String(cp.name || '').trim().toLowerCase()));
             initialMembers = initialMembers.filter(m => {
               const mNameLower = String(m.name || '').trim().toLowerCase();
-              if (validRelNames.has(mNameLower)) return true;
               if (notesCpNames.has(mNameLower)) return true;
-              for (const relName of (Array.from(validRelNames) as string[])) {
-                if (relName && (mNameLower.includes(relName) || relName.includes(mNameLower))) return true;
-              }
-              return false;
+              return !!matchContactRelationshipByName(policyToEdit.contact.relationships, m.name, false);
             });
           }
         }
@@ -521,7 +649,7 @@ export default function CreatePolicyModal({
                     isCovered: true,
                     isNominee: false,
                     nomineeName: '',
-                    nomineeRelation: 'Spouse',
+                    nomineeRelation: '',
                     nomineeContact: '',
                     nomineeDob: '',
                     nomineePercentage: '',
@@ -543,7 +671,7 @@ export default function CreatePolicyModal({
           const existingNames = new Set(initialMembers.map(m => m.name.trim().toLowerCase()));
           famList.forEach((fm: any, idx: number) => {
             const target = fm.relatedContact || fm.contact || fm;
-            const fmName = (target.name || `${target.firstName || ''} ${target.lastName || ''}`).trim();
+            const fmName = (target.name || [target.firstName, target.middleName, target.lastName].filter(Boolean).join(' ')).trim();
             const rawRel = fm.relation || fm.relationship || fm.relationshipType || '';
             const isSelf = String(rawRel).toLowerCase() === 'self';
             if (!fmName || isSelf || (proposerNameLower && fmName.toLowerCase() === proposerNameLower)) return;
@@ -570,7 +698,7 @@ export default function CreatePolicyModal({
                 isCovered: true,
                 isNominee: false,
                 nomineeName: '',
-                nomineeRelation: formattedRel || 'Spouse',
+                nomineeRelation: '',
                 nomineeContact: '',
                 nomineeDob: '',
                 nomineePercentage: '',
@@ -581,7 +709,7 @@ export default function CreatePolicyModal({
         if (initialMembers.length === 0 && Array.isArray(initialData?.relationships) && initialData.relationships.length > 0) {
           initialData.relationships.forEach((rel: any, idx: number) => {
             const rc = rel.relatedContact || rel.contact || rel;
-            const rcName = (rc?.name || `${rc?.firstName || ''} ${rc?.lastName || ''}`).trim();
+            const rcName = (rc?.name || [rc?.firstName, rc?.middleName, rc?.lastName].filter(Boolean).join(' ')).trim();
             const isSelf = String(rel.relationshipType || rel.relation || '').toLowerCase() === 'self';
             if (rcName && !isSelf && (!proposerNameLower || rcName.toLowerCase() !== proposerNameLower)) {
               initialMembers.push({
@@ -594,7 +722,7 @@ export default function CreatePolicyModal({
                 isCovered: true,
                 isNominee: false,
                 nomineeName: '',
-                nomineeRelation: formatPolicyRelationship(rel.relationshipType || rel.relation || rc.relation, rc.gender, true) || 'Spouse',
+                nomineeRelation: '',
                 nomineeContact: '',
                 nomineeDob: '',
                 nomineePercentage: '',
@@ -611,9 +739,19 @@ export default function CreatePolicyModal({
             if (!nomName) return;
             const match = initialMembers.find(m => m.name.toLowerCase() === nomName.toLowerCase());
             if (match) {
+              const isSamePerson = !nomName || nomName.toLowerCase() === match.name.toLowerCase();
+              const formattedNomRel = n.relationship ? formatPolicyRelationship(n.relationship, match.gender, true) : '';
+              const isSpouseVariant = ['spouse', 'husband', 'wife'].includes(formattedNomRel.toLowerCase());
+              const isPersonNonSpouse = match.relationship && !['spouse', 'husband', 'wife'].includes(match.relationship.toLowerCase());
+
+              let resolvedNomRel = formattedNomRel;
+              if (isSamePerson && ((isSpouseVariant && isPersonNonSpouse) || !resolvedNomRel)) {
+                resolvedNomRel = match.relationship;
+              }
+
               match.isNominee = true;
               match.nomineeName = nomName;
-              match.nomineeRelation = n.relationship || match.relationship || 'Spouse';
+              match.nomineeRelation = resolvedNomRel || match.relationship || '';
               match.nomineeContact = cleanConnectedPhone(n.phone || n.contactNo) || (
                 (!nomName || nomName.toLowerCase() === match.name.toLowerCase()) ? cleanConnectedPhone(match.contactNo) : ''
               );
@@ -623,14 +761,14 @@ export default function CreatePolicyModal({
               initialMembers.push({
                 id: n.id || `nominee-${idx}`,
                 name: nomName,
-                relationship: n.relationship || 'Nominee',
+                relationship: n.relationship ? formatPolicyRelationship(n.relationship, n.gender, true) : 'Nominee',
                 contactNo: cleanConnectedPhone(n.phone || n.contactNo || ''),
                 dob: n.dateOfBirth ? n.dateOfBirth.slice(0, 10) : (n.dob || ''),
                 gender: n.gender || 'MALE',
                 isCovered: false,
                 isNominee: true,
                 nomineeName: nomName,
-                nomineeRelation: n.relationship || 'Other',
+                nomineeRelation: n.relationship ? formatPolicyRelationship(n.relationship, n.gender, true) : 'Other',
                 nomineeContact: cleanConnectedPhone(n.phone || n.contactNo || ''),
                 nomineeDob: n.dateOfBirth ? n.dateOfBirth.slice(0, 10) : (n.dob || ''),
                 nomineePercentage: n.sharePercent && Number(n.sharePercent) > 0 ? n.sharePercent : '',
@@ -650,10 +788,21 @@ export default function CreatePolicyModal({
                 const nomName = nameM[1].trim();
                 const match = initialMembers.find(m => m.name.toLowerCase() === nomName.toLowerCase());
                 if (match) {
+                  const isSamePerson = !nomName || nomName.toLowerCase() === match.name.toLowerCase();
+                  const parsedRel = relM ? relM[1].trim() : '';
+                  const formattedNomRel = parsedRel ? formatPolicyRelationship(parsedRel, match.gender, true) : '';
+                  const isSpouseVariant = ['spouse', 'husband', 'wife'].includes(formattedNomRel.toLowerCase());
+                  const isPersonNonSpouse = match.relationship && !['spouse', 'husband', 'wife'].includes(match.relationship.toLowerCase());
+
+                  let resolvedNomRel = formattedNomRel;
+                  if (isSamePerson && ((isSpouseVariant && isPersonNonSpouse) || !resolvedNomRel)) {
+                    resolvedNomRel = match.relationship;
+                  }
+
                   const parsedContact = contactM ? contactM[1] : '';
                   match.isNominee = true;
                   match.nomineeName = nomName;
-                  match.nomineeRelation = relM ? relM[1].trim() : match.relationship;
+                  match.nomineeRelation = resolvedNomRel || match.relationship || '';
                   match.nomineeContact = cleanConnectedPhone(parsedContact) || (
                     (!nomName || nomName.toLowerCase() === match.name.toLowerCase()) ? cleanConnectedPhone(match.contactNo) : ''
                   );
@@ -807,19 +956,19 @@ export default function CreatePolicyModal({
         setPremiumAmount(initialData?.premiumAmount != null ? String(initialData.premiumAmount) : (initialData?.premiumBudget != null ? String(initialData.premiumBudget) : ''));
         setPaymentFrequency(initialData?.paymentFrequency || 'YEARLY');
 
-        const todayStr = new Date().toISOString().split('T')[0];
-        const nextYear = new Date();
-        nextYear.setFullYear(nextYear.getFullYear() + 1);
-        nextYear.setDate(nextYear.getDate() - 1);
-        const endStr = nextYear.toISOString().split('T')[0];
-        const maturityObj = new Date();
-        maturityObj.setFullYear(maturityObj.getFullYear() + 1);
-        const maturityStr = maturityObj.toISOString().split('T')[0];
+        const nowLocal = new Date();
+        const todayStr = `${nowLocal.getFullYear()}-${String(nowLocal.getMonth() + 1).padStart(2, '0')}-${String(nowLocal.getDate()).padStart(2, '0')}`;
+        const endStr = calculatePolicyEndDateYmd(todayStr, 1);
+        const maturityStr = calculatePolicyMaturityDateYmd(todayStr, 1);
 
-        setStartDate(initialData?.startDate ? String(initialData.startDate).split('T')[0] : todayStr);
-        setEndDate(initialData?.endDate ? String(initialData.endDate).split('T')[0] : endStr);
-        setNextDueDate(initialData?.nextDueDate ? String(initialData.nextDueDate).split('T')[0] : maturityStr);
-        setMaturityDate(initialData?.maturityDate ? String(initialData.maturityDate).split('T')[0] : maturityStr);
+        const initStart = initialData?.startDate ? String(initialData.startDate).split('T')[0] : todayStr;
+        const initEnd = initialData?.endDate ? String(initialData.endDate).split('T')[0] : (calculatePolicyEndDateYmd(initStart, 1) || endStr);
+        const initMaturity = initialData?.maturityDate ? String(initialData.maturityDate).split('T')[0] : (calculatePolicyMaturityDateYmd(initStart, 1) || maturityStr);
+
+        setStartDate(initStart);
+        setEndDate(initEnd);
+        setNextDueDate(initialData?.nextDueDate ? String(initialData.nextDueDate).split('T')[0] : initMaturity);
+        setMaturityDate(initMaturity);
 
         let initNotes = initialData?.notes || '';
         try {
@@ -1021,15 +1170,15 @@ export default function CreatePolicyModal({
         if (Array.isArray(data.members) && data.members.length > 0) {
           const copiedMembers = data.members.map((m: any, idx: number) => ({
             id: m.id || `member-prev-${idx}`,
-            name: m.name || `${m.firstName || ''} ${m.lastName || ''}`.trim(),
-            relationship: m.relationship || 'Spouse',
+            name: m.name || [m.firstName, m.middleName, m.lastName].filter(Boolean).join(' ').trim(),
+            relationship: formatPolicyRelationship(m.relationship, m.gender, true),
             contactNo: cleanConnectedPhone(m.phone || m.contactNo),
             dob: m.dateOfBirth ? m.dateOfBirth.slice(0, 10) : (m.dob || ''),
             gender: m.gender || 'MALE',
             isCovered: m.isCovered !== false,
             isNominee: !!m.isNominee,
             nomineeName: m.nomineeName || '',
-            nomineeRelation: m.nomineeRelation || 'Spouse',
+            nomineeRelation: m.isNominee && m.nomineeRelation ? formatPolicyRelationship(m.nomineeRelation, m.gender, true) : '',
             nomineeContact: m.nomineeContact || '',
             nomineeDob: m.nomineeDob || '',
             nomineePercentage: m.nomineePercentage && Number(m.nomineePercentage) > 0 ? m.nomineePercentage : '',
@@ -1039,9 +1188,19 @@ export default function CreatePolicyModal({
               const nomName = (n.name || '').trim();
               const match = copiedMembers.find((m: any) => m.name.toLowerCase() === nomName.toLowerCase());
               if (match) {
+                const isSamePerson = !nomName || nomName.toLowerCase() === match.name.toLowerCase();
+                const formattedNomRel = n.relationship ? formatPolicyRelationship(n.relationship, match.gender, true) : '';
+                const isSpouseVariant = ['spouse', 'husband', 'wife'].includes(formattedNomRel.toLowerCase());
+                const isPersonNonSpouse = match.relationship && !['spouse', 'husband', 'wife'].includes(match.relationship.toLowerCase());
+
+                let resolvedNomRel = formattedNomRel;
+                if (isSamePerson && ((isSpouseVariant && isPersonNonSpouse) || !resolvedNomRel)) {
+                  resolvedNomRel = match.relationship;
+                }
+
                 match.isNominee = true;
                 match.nomineeName = nomName;
-                match.nomineeRelation = n.relationship || match.relationship || 'Spouse';
+                match.nomineeRelation = resolvedNomRel || match.relationship || '';
                 match.nomineeContact = cleanConnectedPhone(n.phone) || (
                   (!nomName || nomName.toLowerCase() === match.name.toLowerCase()) ? cleanConnectedPhone(match.contactNo) : ''
                 );
@@ -1105,29 +1264,20 @@ export default function CreatePolicyModal({
   // Auto-calculate End Date and Maturity Date based on Start Date & Policy Period / Duration
   const autoCalculateDates = useCallback((startIso: string, periodStr: string) => {
     if (!startIso) return;
-    const start = new Date(startIso);
-    if (isNaN(start.getTime())) return;
-
     const match = periodStr.match(/(\d+)/);
     if (!match) return;
 
     const years = parseInt(match[1], 10);
     if (isNaN(years) || years <= 0) return;
 
-    // End Date = startDate + X years - 1 day
-    const end = new Date(start.getFullYear() + years, start.getMonth(), start.getDate() - 1);
+    // End Date = startDate + X years - 1 day (timezone-safe YYYY-MM-DD)
+    const nextEnd = calculatePolicyEndDateYmd(startIso, years);
     // Maturity Date = startDate + X years
-    const maturity = new Date(start.getFullYear() + years, start.getMonth(), start.getDate());
+    const nextMaturity = calculatePolicyMaturityDateYmd(startIso, years);
 
-    setEndDate(end.toISOString().split('T')[0]);
-    setMaturityDate(maturity.toISOString().split('T')[0]);
+    if (nextEnd) setEndDate(nextEnd);
+    if (nextMaturity) setMaturityDate(nextMaturity);
   }, []);
-
-  useEffect(() => {
-    if (startDate && durationYears) {
-      autoCalculateDates(startDate, `${durationYears} Yr`);
-    }
-  }, [startDate, durationYears, autoCalculateDates]);
 
   // ── Backend Policy Scenario Rule Lookup ───────────────────────────────────
   const { data: activeScenarioRes } = useQuery({
@@ -1291,7 +1441,7 @@ export default function CreatePolicyModal({
         isCovered: true,
         isNominee: false,
         nomineeName: '',
-        nomineeRelation: 'Spouse',
+        nomineeRelation: '',
         nomineeContact: '',
         nomineeDob: '',
         nomineePercentage: '',
@@ -1305,7 +1455,20 @@ export default function CreatePolicyModal({
 
   const updateConnectedPerson = (id: string, updates: Partial<ConnectedPersonItem>) => {
     setMembers(prev =>
-      prev.map(p => (p.id === id ? { ...p, ...updates } : p))
+      prev.map(p => {
+        if (p.id !== id) return p;
+        const next: ConnectedPersonItem = { ...p, ...updates };
+        if (updates.relationship !== undefined && updates.nomineeRelation === undefined) {
+          const isSamePerson = !next.nomineeName || next.nomineeName.trim().toLowerCase() === next.name.trim().toLowerCase();
+          const prevRel = (p.relationship || '').trim().toLowerCase();
+          const prevNomRel = (p.nomineeRelation || '').trim().toLowerCase();
+          const isSpouseVariant = ['spouse', 'husband', 'wife'].includes(prevNomRel);
+          if (!next.isNominee || !prevNomRel || prevNomRel === prevRel || (isSamePerson && isSpouseVariant)) {
+            next.nomineeRelation = next.isNominee ? updates.relationship : '';
+          }
+        }
+        return next;
+      })
     );
   };
 
@@ -1377,7 +1540,7 @@ export default function CreatePolicyModal({
         isCovered: true,
         isNominee: false,
         nomineeName: '',
-        nomineeRelation: relationshipLabel || 'Spouse',
+        nomineeRelation: '',
         nomineeContact: '',
         nomineeDob: '',
         nomineePercentage: '',
@@ -1404,9 +1567,15 @@ export default function CreatePolicyModal({
           seen.add(k);
           const fresh = familyMembers.find(f => f.name.trim().toLowerCase() === k);
           if (fresh && fresh.relationship && fresh.relationship.toLowerCase() !== 'other') {
+            const prevRel = (p.relationship || '').trim().toLowerCase();
+            const prevNomRel = (p.nomineeRelation || '').trim().toLowerCase();
+            const isSpouseVariant = ['spouse', 'husband', 'wife'].includes(prevNomRel);
+            const isSamePerson = !p.nomineeName || p.nomineeName.trim().toLowerCase() === p.name.trim().toLowerCase();
+            const shouldSyncNomRel = !p.isNominee || !prevNomRel || prevNomRel === prevRel || (isSamePerson && isSpouseVariant);
             result.push({
               ...p,
               relationship: fresh.relationship,
+              nomineeRelation: shouldSyncNomRel ? (p.isNominee ? fresh.relationship : '') : p.nomineeRelation,
               gender: fresh.gender || p.gender,
               contactNo: p.contactNo || fresh.contactNo,
               dob: p.dob || fresh.dob,
@@ -1704,16 +1873,37 @@ export default function CreatePolicyModal({
       ? DEFAULT_COMPANIES_BY_TYPE[filterCat]
       : PRIMARY_DEFAULT_COMPANIES;
 
+    const configuredCompanies = getOptions('Insurance Company', 'Insurance Company Names', [])
+      .map(o => (typeof o === 'string' ? o : o.value).trim())
+      .filter(Boolean)
+      .filter(comp => {
+        if (!filterCat || filterCat === 'OTHER') return true;
+        const primaryCat = COMPANY_PRIMARY_CATEGORY[comp]?.toUpperCase();
+        if (primaryCat) return primaryCat === filterCat || isCategoryMatch(primaryCat, filterCat);
+        const typeEntry = Object.entries(DEFAULT_COMPANIES_BY_TYPE).find(([, list]) =>
+          (list as string[]).some(c => c.toLowerCase() === comp.toLowerCase() || isCompanyMatch(c, comp))
+        );
+        if (typeEntry) return typeEntry[0].toUpperCase() === filterCat || isCategoryMatch(typeEntry[0], filterCat);
+        return true;
+      });
+
     const allDbCompanies = Array.from(new Set(plansList.map((p: any) => p.company?.name).filter(Boolean)));
 
-    return Array.from(
-      new Set([
-        ...defaultsForType,
-        ...listFromPlans,
-        ...(!filterCat || filterCat === 'OTHER' ? allDbCompanies : []),
-      ])
-    ).filter(Boolean) as string[];
-  }, [plansList, selectedCompanyCategory, selectedCategory]);
+    const seen = new Set<string>();
+    const combined: string[] = [];
+    for (const c of [
+      ...configuredCompanies,
+      ...defaultsForType,
+      ...listFromPlans,
+      ...(!filterCat || filterCat === 'OTHER' ? allDbCompanies : []),
+    ]) {
+      const name = String(c || '').trim();
+      if (!name || seen.has(name.toLowerCase())) continue;
+      seen.add(name.toLowerCase());
+      combined.push(name);
+    }
+    return combined;
+  }, [plansList, selectedCompanyCategory, selectedCategory, getOptions, dropdownMenus]);
 
   const availablePlans = useMemo(() => {
     if (!selectedCompany) return [];
@@ -2128,10 +2318,16 @@ export default function CreatePolicyModal({
             cleanNotes += `\nConnected Person ${idx + 1}: Name: ${p.name.trim()}, Relationship: ${p.relationship}, Contact: ${cleanConnectedPhone(p.contactNo) || 'N/A'}, DoB: ${p.dob || 'N/A'}, Gender: ${p.gender || 'MALE'}`;
           }
           if (p.isNominee) {
+            const isSame = !p.nomineeName || p.nomineeName.trim().toLowerCase() === p.name.trim().toLowerCase();
+            const nomRel = (p.nomineeRelation || '').trim();
+            const baseRel = (p.relationship || '').trim();
+            const isSpouseVariant = ['spouse', 'husband', 'wife'].includes(nomRel.toLowerCase());
+            const isPersonNonSpouse = baseRel && !['spouse', 'husband', 'wife'].includes(baseRel.toLowerCase());
+            const effectiveNomRel = (isSame && isSpouseVariant && isPersonNonSpouse) ? baseRel : (nomRel || baseRel || 'Other');
             const nomPhone = cleanConnectedPhone(p.nomineeContact) || (
-              (!p.nomineeName || p.nomineeName.trim().toLowerCase() === p.name.trim().toLowerCase()) ? cleanConnectedPhone(p.contactNo) : ''
+              isSame ? cleanConnectedPhone(p.contactNo) : ''
             );
-            cleanNotes += `\nNominee Details ${idx + 1}: Name: ${p.nomineeName?.trim() || p.name.trim()}, Relationship: ${p.nomineeRelation || p.relationship}, Contact: ${nomPhone || 'N/A'}, DoB: ${p.nomineeDob || p.dob || 'N/A'}, Share: ${p.nomineePercentage || 100}%`;
+            cleanNotes += `\nNominee Details ${idx + 1}: Name: ${p.nomineeName?.trim() || p.name.trim()}, Relationship: ${effectiveNomRel}, Contact: ${nomPhone || 'N/A'}, DoB: ${p.nomineeDob || p.dob || 'N/A'}, Share: ${p.nomineePercentage || 100}%`;
           }
         });
       }
@@ -2234,15 +2430,22 @@ export default function CreatePolicyModal({
                   }).catch(() => {}),
                 ];
                 if (person.isNominee) {
+                  const isSame = !person.nomineeName || person.nomineeName.trim().toLowerCase() === person.name.trim().toLowerCase();
+                  const nomRel = (person.nomineeRelation || '').trim();
+                  const baseRel = (person.relationship || '').trim();
+                  const isSpouseVariant = ['spouse', 'husband', 'wife'].includes(nomRel.toLowerCase());
+                  const isPersonNonSpouse = baseRel && !['spouse', 'husband', 'wife'].includes(baseRel.toLowerCase());
+                  const effectiveNomRel = (isSame && isSpouseVariant && isPersonNonSpouse) ? baseRel : (nomRel || baseRel || 'Other');
+
                   tasks.push(
                     policiesService.addNominee(targetPolicyId, {
                       name: person.nomineeName?.trim() || person.name.trim(),
-                      relationship: person.nomineeRelation || person.relationship || 'Other',
+                      relationship: effectiveNomRel,
                       sharePercent: Number(person.nomineePercentage) || 100,
                       dateOfBirth: (person.nomineeDob || person.dob) ? new Date(person.nomineeDob || person.dob).toISOString() : undefined,
                       phone: (() => {
                         const digits = (cleanConnectedPhone(person.nomineeContact) || (
-                          (!person.nomineeName || person.nomineeName.trim().toLowerCase() === person.name.trim().toLowerCase()) ? cleanConnectedPhone(person.contactNo) : ''
+                          isSame ? cleanConnectedPhone(person.contactNo) : ''
                         )).replace(/\D/g, '');
                         return digits.length === 10 ? digits : undefined;
                       })(),
@@ -3271,7 +3474,11 @@ export default function CreatePolicyModal({
                             }
                             const val = parseInt(valStr, 10);
                             if (!isNaN(val)) {
-                              setDurationYears(Math.min(99, Math.max(1, val)));
+                              const clamped = Math.min(99, Math.max(1, val));
+                              setDurationYears(clamped);
+                              if (startDate) {
+                                autoCalculateDates(startDate, `${clamped} Yr`);
+                              }
                             }
                           }}
                           className="input w-full h-10 text-xs rounded-xl bg-white border border-slate-200 focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 pr-10 font-bold text-slate-800"
@@ -3292,8 +3499,13 @@ export default function CreatePolicyModal({
                         value={startDate}
                         onChange={(val: any) => {
                           const newStart = typeof val === 'string' ? val : (val?.target?.value || '');
-                          setStartDate(newStart);
-                          recalculateLastInstallment({ baseDate: newStart });
+                          if (newStart !== startDate) {
+                            setStartDate(newStart);
+                            recalculateLastInstallment({ baseDate: newStart });
+                            if (newStart && durationYears) {
+                              autoCalculateDates(newStart, `${durationYears} Yr`);
+                            }
+                          }
                         }}
                         className="input w-full h-10 text-xs rounded-xl bg-white border border-slate-200"
                         placeholder="DD/MM/YYYY"
@@ -3306,7 +3518,12 @@ export default function CreatePolicyModal({
                       </label>
                       <DatePicker
                         value={endDate}
-                        onChange={(val: any) => setEndDate(typeof val === 'string' ? val : (val?.target?.value || ''))}
+                        onChange={(val: any) => {
+                          const newEnd = typeof val === 'string' ? val : (val?.target?.value || '');
+                          setEndDate(newEnd);
+                          const dateBasedTenure = calculatePolicyDurationYears(startDate, newEnd);
+                          if (dateBasedTenure) setDurationYears(dateBasedTenure);
+                        }}
                         className="input w-full h-10 text-xs rounded-xl bg-white border border-slate-200"
                         placeholder="DD/MM/YYYY"
                       />
@@ -4199,29 +4416,7 @@ export default function CreatePolicyModal({
                             value={person.relationship}
                             onChange={val => updateConnectedPerson(person.id, { relationship: val })}
                             placeholder="Select Relationship"
-                            options={[
-                              { value: 'Spouse', label: 'Spouse' },
-                              { value: 'Husband', label: 'Husband' },
-                              { value: 'Wife', label: 'Wife' },
-                              { value: 'Son', label: 'Son' },
-                              { value: 'Daughter', label: 'Daughter' },
-                              { value: 'Father', label: 'Father' },
-                              { value: 'Mother', label: 'Mother' },
-                              { value: 'Brother', label: 'Brother' },
-                              { value: 'Sister', label: 'Sister' },
-                              { value: 'Uncle', label: 'Uncle' },
-                              { value: 'Aunt / Unty', label: 'Aunt / Unty' },
-                              { value: 'Nephew', label: 'Nephew' },
-                              { value: 'Niece', label: 'Niece' },
-                              { value: 'Child', label: 'Child' },
-                              { value: 'Grandfather', label: 'Grandfather' },
-                              { value: 'Grandmother', label: 'Grandmother' },
-                              { value: 'Grandson', label: 'Grandson' },
-                              { value: 'Granddaughter', label: 'Granddaughter' },
-                              { value: 'In-Law', label: 'In-Law' },
-                              { value: 'Dependent', label: 'Dependent' },
-                              { value: 'Other', label: 'Other' },
-                            ]}
+                            options={relationshipOptions}
                           />
                         </div>
 
@@ -4259,11 +4454,7 @@ export default function CreatePolicyModal({
                             value={person.gender}
                             onChange={val => updateConnectedPerson(person.id, { gender: val })}
                             placeholder="Select Gender"
-                            options={[
-                              { value: 'MALE', label: 'Male' },
-                              { value: 'FEMALE', label: 'Female' },
-                              { value: 'OTHER', label: 'Other' },
-                            ]}
+                            options={connectedGenderOptions}
                           />
                         </div>
                       </div>
@@ -4286,15 +4477,20 @@ export default function CreatePolicyModal({
                             checked={person.isNominee}
                             onChange={e => {
                               const isNom = e.target.checked;
+                              const isSamePerson = !person.nomineeName || person.nomineeName.trim().toLowerCase() === person.name.trim().toLowerCase();
+                              const existingNomRel = (person.nomineeRelation || '').trim();
+                              const baseRel = (person.relationship || '').trim();
+                              const isSpouseVariant = ['spouse', 'husband', 'wife'].includes(existingNomRel.toLowerCase());
+                              const isPersonNonSpouse = baseRel && !['spouse', 'husband', 'wife'].includes(baseRel.toLowerCase());
+                              const relToSet = (!existingNomRel || (isSamePerson && isSpouseVariant && isPersonNonSpouse)) ? baseRel : existingNomRel;
+
                               updateConnectedPerson(person.id, {
                                 isNominee: isNom,
                                 ...(isNom ? {
                                   nomineeName: person.nomineeName || person.name,
-                                  nomineeRelation: person.nomineeRelation || person.relationship,
+                                  nomineeRelation: relToSet,
                                   nomineeContact: cleanConnectedPhone(person.nomineeContact) || (
-                                    (!person.nomineeName || person.nomineeName.trim().toLowerCase() === person.name.trim().toLowerCase())
-                                      ? cleanConnectedPhone(person.contactNo)
-                                      : ''
+                                    isSamePerson ? cleanConnectedPhone(person.contactNo) : ''
                                   ),
                                   nomineeDob: person.nomineeDob || person.dob,
                                   nomineePercentage: person.nomineePercentage && Number(person.nomineePercentage) > 0 ? person.nomineePercentage : '',
@@ -4329,7 +4525,17 @@ export default function CreatePolicyModal({
                               <label className="label text-[10px] font-extrabold text-purple-700 uppercase tracking-wider block mb-1">Relationship</label>
                               <input
                                 type="text"
-                                value={person.nomineeRelation || person.relationship}
+                                value={(() => {
+                                  const isSame = !person.nomineeName || person.nomineeName.trim().toLowerCase() === person.name.trim().toLowerCase();
+                                  const nomRel = (person.nomineeRelation || '').trim();
+                                  const baseRel = (person.relationship || '').trim();
+                                  if (isSame) {
+                                    const isSpouseVariant = ['spouse', 'husband', 'wife'].includes(nomRel.toLowerCase());
+                                    const isPersonNonSpouse = baseRel && !['spouse', 'husband', 'wife'].includes(baseRel.toLowerCase());
+                                    if (isSpouseVariant && isPersonNonSpouse) return baseRel;
+                                  }
+                                  return nomRel || baseRel;
+                                })()}
                                 onChange={e => updateConnectedPerson(person.id, { nomineeRelation: e.target.value })}
                                 className="input w-full h-9 text-xs rounded-xl bg-white border border-purple-200"
                                 placeholder="e.g. Wife / Son"

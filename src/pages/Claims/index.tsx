@@ -74,7 +74,8 @@ import { sortData } from '../../utils/sortUtils';
 import { insuranceService } from '@api/index';
 
 import CustomSelect from '@comps/common/CustomSelect';
-import { getActiveDropdownOptions, getModuleCustomDropdowns } from '../../utils/masterDropdowns';
+import { getActiveDropdownOptions, getModuleCustomDropdowns, getHospitalTypeOptions } from '../../utils/masterDropdowns';
+import { useMasterDropdowns } from '../../hooks/useMasterDropdowns';
 import { isFieldRequired as isFieldRequiredHelper, COMPULSORY_RULES_UPDATED_EVENT } from '../../utils/compulsoryFieldRules';
 
 const DEFAULT_CLAIM_TYPES_OPTIONS = [
@@ -933,6 +934,11 @@ export function ClaimEditForm({ initial, isPending, onSave, onCancel, employees,
   zIndexClass?: string;
 }) {
   const user = useAuthStore(s => s.user);
+  const { dropdownMenus, getOptions } = useMasterDropdowns();
+  const claimTypeOptions = useMemo(() => getOptions('Claim', 'Claim Type', CLAIM_TYPES_OPTIONS), [getOptions, dropdownMenus]);
+  const claimStatusOptions = useMemo(() => getOptions('Claim', 'Claim Status', CLAIM_STATUS_OPTIONS), [getOptions, dropdownMenus]);
+  const hospitalTypeOptions = useMemo(() => getHospitalTypeOptions(dropdownMenus), [dropdownMenus]);
+  const hospitalTypeStandardValues = useMemo(() => hospitalTypeOptions.map(o => o.value).filter(v => v !== 'Other'), [hospitalTypeOptions]);
   const notesData = getClaimNotesData(initial.notes);
 
   const { data: compulsoryRulesRes } = useQuery({
@@ -1645,7 +1651,7 @@ export function ClaimEditForm({ initial, isPending, onSave, onCancel, employees,
                         className="input mt-1 h-8 text-[11px]"
                         value={claimType}
                         onChange={val => setClaimType(val)}
-                        options={getActiveDropdownOptions('Claim', 'Claim Type', CLAIM_TYPES_OPTIONS)}
+                        options={claimTypeOptions}
                       />
                     </div>
                     <div>
@@ -1676,7 +1682,7 @@ export function ClaimEditForm({ initial, isPending, onSave, onCancel, employees,
                               setUiClaimStatus(val);
                             }}
                             placeholder="Select Status"
-                            options={getActiveDropdownOptions('Claim', 'Claim Status', CLAIM_STATUS_OPTIONS)}
+                            options={claimStatusOptions}
                           />
                         </div>
                         <div>
@@ -2213,7 +2219,7 @@ export function ClaimEditForm({ initial, isPending, onSave, onCancel, employees,
                     {!isCustomHospitalType ? (
                       <CustomSelect
                         className="input mt-1 py-1 text-xs"
-                        value={['Network', 'Non-Network', 'Blacklisted'].includes(hospitalType) ? hospitalType : (hospitalType ? 'Other' : '')}
+                        value={hospitalTypeStandardValues.includes(hospitalType) ? hospitalType : (hospitalType ? 'Other' : '')}
                         onChange={val => {
                           if (val === 'Other') {
                             setIsCustomHospitalType(true);
@@ -2226,7 +2232,7 @@ export function ClaimEditForm({ initial, isPending, onSave, onCancel, employees,
                           }
                         }}
                         placeholder="Select Type"
-                        options={['Network', 'Non-Network', 'Blacklisted', 'Other']}
+                        options={hospitalTypeOptions}
                       />
                     ) : (
                       <div className="relative mt-1">
@@ -3259,6 +3265,11 @@ export interface ClaimsProps {
 }
 
 export default function Claims({ contactId, contact, embedded = false }: ClaimsProps = {}) {
+  const { dropdownMenus, getOptions } = useMasterDropdowns();
+  const claimTypeOptions = useMemo(() => getOptions('Claim', 'Claim Type', CLAIM_TYPES_OPTIONS), [getOptions, dropdownMenus]);
+  const claimStatusOptions = useMemo(() => getOptions('Claim', 'Claim Status', CLAIM_STATUS_OPTIONS), [getOptions, dropdownMenus]);
+  const hospitalTypeOptions = useMemo(() => getHospitalTypeOptions(dropdownMenus), [dropdownMenus]);
+  const hospitalTypeStandardValues = useMemo(() => hospitalTypeOptions.map(o => o.value).filter(v => v !== 'Other'), [hospitalTypeOptions]);
   const navigate = useNavigate();
   const location = useLocation();
   const [searchParams] = useSearchParams();
@@ -4689,17 +4700,26 @@ export default function Claims({ contactId, contact, embedded = false }: ClaimsP
         const csvContent = XLSX.utils.sheet_to_csv(firstSheet, { dateNF: 'yyyy-mm-dd' });
         fileToUpload = new File([`\uFEFF${csvContent}`], file.name.replace(/\.[^/.]+$/, '.csv'), { type: 'text/csv;charset=utf-8' });
       }
-      const res = await claimsService.importCsv(fileToUpload);
-      setImportSkippedRows(res.skipped || []);
-      if (res.created > 0) {
-        toast.success(res.message || `Successfully imported ${res.created} claim(s)!`, { id: toastId });
-        if (res.skipped?.length > 0) {
-          toast.error(`Skipped ${res.skipped.length} record(s). Review the import details for each row.`, { duration: 6000 });
+      const rawRes = await claimsService.importCsv(fileToUpload);
+      const res = (rawRes && typeof rawRes === 'object' && 'data' in rawRes && rawRes.data) ? rawRes.data : rawRes;
+      const skipped = Array.isArray(res?.skipped) ? res.skipped : [];
+      const created = Number(res?.created || 0);
+      setImportSkippedRows(skipped);
+      if (created > 0) {
+        const successMsg = (rawRes?.message && rawRes.message !== 'OK')
+          ? rawRes.message
+          : (res?.message && res.message !== 'OK' ? res.message : `Successfully imported ${created} claim(s)!`);
+        toast.success(successMsg, { id: toastId });
+        if (skipped.length > 0) {
+          toast.error(`Skipped ${skipped.length} record(s). Review the import details for each row.`, { duration: 6000 });
         }
-      } else if (res.skipped?.length > 0) {
-        toast.error(`No claims imported. ${res.skipped.length} record(s) need correction.`, { id: toastId, duration: 8000 });
+      } else if (skipped.length > 0) {
+        toast.error(`No claims imported. ${skipped.length} record(s) need correction.`, { id: toastId, duration: 8000 });
       } else {
-        toast.error(res.message || 'No claims were imported from the file', { id: toastId });
+        const errMsg = (res?.message && res.message !== 'OK')
+          ? res.message
+          : ((rawRes?.message && rawRes.message !== 'OK') ? rawRes.message : 'No claims were imported from the file');
+        toast.error(errMsg, { id: toastId });
       }
       qc.invalidateQueries({ queryKey: ['claims'] });
       qc.refetchQueries({ queryKey: ['claims'] });
@@ -5389,12 +5409,9 @@ export default function Claims({ contactId, contact, embedded = false }: ClaimsP
                 onChange={e => setFilterClaimTypeModal(e.target.value)}
               >
                 <option value="ALL">All Claim Types</option>
-                <option value="Cashless">Cashless</option>
-                <option value="Reimbursement">Reimbursement</option>
-                <option value="Pre-Post Hospitalization">Pre-Post Hospitalization</option>
-                <option value="Accident">Accident</option>
-                <option value="Death Claim">Death Claim</option>
-                <option value="Other">Other</option>
+                {claimTypeOptions.map(opt => (
+                  <option key={opt.value} value={opt.value}>{opt.label}</option>
+                ))}
               </select>
             </div>
 
@@ -5407,16 +5424,19 @@ export default function Claims({ contactId, contact, embedded = false }: ClaimsP
                 onChange={e => setFilterClaimStatusModal(e.target.value)}
               >
                 <option value="ALL">All Statuses</option>
-                <option value="Pending">Pending</option>
-                <option value="In Progress">In Progress</option>
-                <option value="Approved">Approved</option>
-                <option value="Settled">Settled</option>
-                <option value="Rejected">Rejected</option>
-                <option value="Intimated">Intimated</option>
-                <option value="Discharge Done">Discharge Done</option>
-                <option value="Query Raised">Query Raised</option>
-                <option value="Query Resolved">Query Resolved</option>
-                <option value="Partially Approved">Partially Approved</option>
+                {(() => {
+                  const base = ['Pending', 'In Progress', 'Approved', 'Settled', 'Rejected'];
+                  const seen = new Set(base.map(s => s.toLowerCase()));
+                  const merged = [...base];
+                  claimStatusOptions.forEach(opt => {
+                    const v = (typeof opt === 'string' ? opt : opt.value).trim();
+                    if (v && !seen.has(v.toLowerCase())) {
+                      seen.add(v.toLowerCase());
+                      merged.push(v);
+                    }
+                  });
+                  return merged.map(st => <option key={st} value={st}>{st}</option>);
+                })()}
               </select>
             </div>
 
@@ -6004,7 +6024,16 @@ export default function Claims({ contactId, contact, embedded = false }: ClaimsP
                           if (p) {
                             setSelectedPolicy(p);
                             setValue('policyId', p.id, { shouldValidate: true });
-                            setValue('insuranceCompany', p.plan?.company?.name || p.companyName || '');
+                            // Read insurance company from policy notes first (user-entered, most accurate),
+                            // then fall back to plan.company.name from DB
+                            const policyNotesCompany = (() => {
+                              if (p.notes && typeof p.notes === 'string') {
+                                const line = p.notes.split(/\r?\n/).find((l: string) => l.startsWith('Insurance Company:'));
+                                if (line) return line.slice('Insurance Company:'.length).trim();
+                              }
+                              return '';
+                            })();
+                            setValue('insuranceCompany', policyNotesCompany || p.plan?.company?.name || p.companyName || '');
                             setValue('insuranceCompanyCategory', p.plan?.company?.category || p.category || 'Health');
                             setValue('insuranceProductName', p.plan?.name || p.productName || '');
                             setValue('agentName', p.agent?.firstName ? `${p.agent.firstName} ${p.agent.lastName}` : (p.agentName || ''));
@@ -6143,7 +6172,7 @@ export default function Claims({ contactId, contact, embedded = false }: ClaimsP
                         className="input mt-1"
                         value={watch('claimType') || 'Cashless'}
                         onChange={val => setValue('claimType', val)}
-                        options={getActiveDropdownOptions('Claim', 'Claim Type', CLAIM_TYPES_OPTIONS)}
+                        options={claimTypeOptions}
                       />
                     </div>
                     <div>
@@ -6170,7 +6199,7 @@ export default function Claims({ contactId, contact, embedded = false }: ClaimsP
                               setValue('uiClaimStatus', val);
                             }}
                             placeholder="Select Status"
-                            options={getActiveDropdownOptions('Claim', 'Claim Status', CLAIM_STATUS_OPTIONS)}
+                            options={claimStatusOptions}
                           />
                         </div>
                         <div>
@@ -6686,7 +6715,7 @@ export default function Claims({ contactId, contact, embedded = false }: ClaimsP
                           {!isCustomHospitalType ? (
                             <CustomSelect
                               className="input mt-1 py-1 text-xs"
-                              value={['Network', 'Non-Network', 'Blacklisted'].includes(watchHospitalType || '') ? watchHospitalType : (watchHospitalType ? 'Other' : '')}
+                              value={hospitalTypeStandardValues.includes(watchHospitalType || '') ? watchHospitalType : (watchHospitalType ? 'Other' : '')}
                               onChange={val => {
                                 if (val === 'Other') {
                                   setIsCustomHospitalType(true);
@@ -6699,7 +6728,7 @@ export default function Claims({ contactId, contact, embedded = false }: ClaimsP
                                 }
                               }}
                               placeholder="Select Type"
-                              options={['Network', 'Non-Network', 'Blacklisted', 'Other']}
+                              options={hospitalTypeOptions}
                             />
                           ) : (
                             <div className="relative mt-1">
